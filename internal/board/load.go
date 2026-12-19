@@ -21,11 +21,13 @@ func (e RepoError) Error() string {
 
 // Result is one snapshot of the board.
 type Result struct {
-	Scope          string
-	DiscoveryError error
-	Items          []Item
-	Errors         []RepoError
-	FetchedAt      time.Time
+	Scope     string
+	Items     []Item
+	Errors    []RepoError
+	FetchedAt time.Time
+	// Loaded names the repositories fetched successfully, including those
+	// without open pull requests.
+	Loaded []string
 }
 
 // Loader fetches open pull requests for a fixed repository set.
@@ -92,6 +94,7 @@ dispatch:
 			result.Errors = append(result.Errors, RepoError{Repository: repo.Full(), Err: outcome.err})
 			continue
 		}
+		result.Loaded = append(result.Loaded, repo.Full())
 		result.Items = append(result.Items, outcome.items...)
 	}
 	sort.SliceStable(result.Errors, func(i, j int) bool {
