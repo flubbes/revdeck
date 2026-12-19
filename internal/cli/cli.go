@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/term"
+
 	"github.com/flubbes/revdeck/internal/board"
 	"github.com/flubbes/revdeck/internal/forgejo"
 	"github.com/flubbes/revdeck/internal/tui"
@@ -369,8 +371,7 @@ func splitList(value string) []string {
 }
 
 func isTerminal(file *os.File) bool {
-	info, err := file.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+	return term.IsTerminal(file.Fd())
 }
 
 func colorAllowed(w io.Writer) bool {
