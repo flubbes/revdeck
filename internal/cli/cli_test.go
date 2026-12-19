@@ -352,3 +352,29 @@ func TestHelpDoesNotMaskInvalidFlags(t *testing.T) {
 		t.Fatalf("code = %d, want 2", code)
 	}
 }
+
+func TestInstanceBoundCredentials(t *testing.T) {
+	cleanEnv(t)
+	t.Setenv("FORGEJO_URL", "https://example.test")
+	t.Setenv("FORGEJO_TOKEN", "dummy")
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected request") }))
+	defer server.Close()
+	var out, stderr strings.Builder
+	if Run(t.Context(), []string{"--url", server.URL, "--org", "acorn", "--once"}, &out, &stderr) == 0 || !strings.Contains(stderr.String(), "differs") {
+		t.Fatal(stderr.String())
+	}
+	for _, target := range []string{"file:///tmp/x", "-a", "https://evil.test", "https://example.test:444", "http://example.test", "https://user@example.test"} {
+		if _, err := browserCommand("https://example.test", target); err == nil {
+			t.Errorf("accepted %s", target)
+		}
+	}
+	cmd, err := browserCommand("https://example.test", "https://example.test/org/repo/pulls/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range cmd.Environ() {
+		if strings.HasPrefix(entry, "FORGEJO_TOKEN=") {
+			t.Fatal("opener inherited token")
+		}
+	}
+}

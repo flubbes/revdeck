@@ -274,7 +274,7 @@ func errorMessage(body []byte, contentType string) string {
 			message = strings.TrimSpace(payload.Error)
 		}
 		if message != "" {
-			return truncateMessage(message)
+			return message
 		}
 	}
 	text := strings.TrimSpace(string(body))
@@ -285,7 +285,7 @@ func errorMessage(body []byte, contentType string) string {
 	if strings.Contains(contentType, "text/html") || strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
 		return ""
 	}
-	return truncateMessage(strings.Join(strings.Fields(text), " "))
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func truncateMessage(message string) string {
@@ -350,10 +350,11 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		if c.token != "" {
-			body = []byte(strings.ReplaceAll(string(body), c.token, "[redacted]"))
-		}
 		message := errorMessage(body, resp.Header.Get("Content-Type"))
+		if c.token != "" {
+			message = strings.ReplaceAll(message, c.token, "[redacted]")
+		}
+		message = truncateMessage(message)
 		status := fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 		return &HTTPError{Method: http.MethodGet, Path: path, StatusCode: resp.StatusCode, Status: status, Message: message}
 	}

@@ -3,11 +3,11 @@ package cli
 
 import (
 	"context"
-
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -72,15 +72,20 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 		_, _ = fmt.Fprintln(errOut, "revdeck: interval must be greater than zero")
 		return 2
 	}
+	instance := strings.TrimSpace(envOrFlag(*urlFlag, "FORGEJO_URL"))
 	token := strings.TrimSpace(*tokenFlag)
 	if token == "" {
 		token = strings.TrimSpace(os.Getenv("FORGEJO_TOKEN"))
+		if configured := strings.TrimSpace(os.Getenv("FORGEJO_URL")); token != "" && configured != "" && strings.TrimRight(configured, "/") != strings.TrimRight(instance, "/") {
+			_, _ = fmt.Fprintln(errOut, "revdeck: --url differs from FORGEJO_URL; set FORGEJO_URL and FORGEJO_TOKEN together for this instance")
+			return 1
+		}
 	}
 	if token == "" {
 		_, _ = fmt.Fprintln(errOut, "revdeck: FORGEJO_TOKEN is required (or pass --token)")
 		return 1
 	}
-	client, err := forgejo.New(envOrFlag(*urlFlag, "FORGEJO_URL"), token, nil)
+	client, err := forgejo.New(instance, token, nil)
 	if err != nil {
 		_, _ = fmt.Fprintf(errOut, "revdeck: %v\n", err)
 		return 1
@@ -137,7 +142,13 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 		Interval: *intervalFlag,
 		Color:    color,
 		Load:     loader.Load,
-		Open:     openURL,
+		Open: func(target string) error {
+			cmd, err := browserCommand(instance, target)
+			if err != nil {
+				return err
+			}
+			return cmd.Run()
+		},
 	}
 	if err := tui.Run(ctx, opts); err != nil {
 		_, _ = fmt.Fprintf(errOut, "revdeck: %v\n", err)
@@ -303,15 +314,27 @@ func exitCodeFor(result board.Result, repoCount int, errOut io.Writer) int {
 	return 0
 }
 
-func openURL(url string) error {
+func browserCommand(instance, target string) (*exec.Cmd, error) {
+	base, err := url.Parse(instance)
+	if err != nil {
+		return nil, errors.New("invalid instance URL")
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.User != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Scheme != base.Scheme || !strings.EqualFold(u.Host, base.Host) || strings.Contains(target, "\\") {
+		return nil, errors.New("refusing to open a URL outside the configured Forgejo origin")
+	}
 	tool := "xdg-open"
 	if runtime.GOOS == "darwin" {
 		tool = "open"
 	}
-	if err := exec.Command(tool, url).Run(); err != nil {
-		return fmt.Errorf("%s: %w", tool, err)
+	cmd := exec.Command(tool, u.String())
+	cmd.Env = []string{}
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(v, "FORGEJO_TOKEN=") {
+			cmd.Env = append(cmd.Env, v)
+		}
 	}
-	return nil
+	return cmd, nil
 }
 
 func envOrFlag(value, key string) string {

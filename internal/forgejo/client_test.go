@@ -409,3 +409,14 @@ func TestCommitCountCachesOnlySuccessfulComparisons(t *testing.T) {
 	repo.FullName = "acorn/beta"
 	check(5)
 }
+
+func TestRedactDecodedErrorBeforeTruncation(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"` + strings.Repeat("x", 195) + `test-\u0074oken"}`))
+	})
+	_, err := client.ListOrgRepositories(t.Context(), "acorn")
+	if err == nil || strings.Contains(err.Error(), "test-") {
+		t.Fatal("expected redacted error")
+	}
+}
