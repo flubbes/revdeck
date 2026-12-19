@@ -19,6 +19,8 @@ import (
 
 	"github.com/flubbes/revdeck/internal/board"
 	"github.com/flubbes/revdeck/internal/forgejo"
+	"github.com/flubbes/revdeck/internal/github"
+	"github.com/flubbes/revdeck/internal/provider"
 	"github.com/flubbes/revdeck/internal/tui"
 )
 
@@ -38,13 +40,64 @@ func (s *stringList) Set(value string) error {
 	return nil
 }
 
+type providerSpec struct {
+	envPrefix  string
+	defaultURL string
+	tokenEnv   []string
+	tokenLabel string
+}
+
+var (
+	forgejoSpec = providerSpec{
+		envPrefix:  "FORGEJO",
+		tokenEnv:   []string{"FORGEJO_TOKEN"},
+		tokenLabel: "FORGEJO_TOKEN",
+	}
+	githubSpec = providerSpec{
+		envPrefix:  "GITHUB",
+		defaultURL: "https://github.com",
+		tokenEnv:   []string{"GH_TOKEN", "GITHUB_TOKEN"},
+		tokenLabel: "GH_TOKEN (or GITHUB_TOKEN)",
+	}
+)
+
 // Run executes the CLI and returns the process exit code.
 func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("revdeck", flag.ContinueOnError)
+	if len(args) == 0 {
+		_, _ = fmt.Fprintln(errOut, "revdeck: choose subcommand github|gh or forgejo|fj")
+		return 2
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		_, _ = fmt.Fprint(out, helpText)
+		return 0
+	case "version", "--version":
+		_, _ = fmt.Fprintf(out, "revdeck %s\n", Version)
+		return 0
+	}
+	var name string
+	switch args[0] {
+	case "github", "gh":
+		name = "github"
+	case "forgejo", "fj":
+		name = "forgejo"
+	default:
+		_, _ = fmt.Fprintln(errOut, "revdeck: unknown subcommand (use github|gh or forgejo|fj)")
+		return 2
+	}
+	return runProvider(ctx, name, args[1:], out, errOut)
+}
+
+func runProvider(ctx context.Context, name string, args []string, out, errOut io.Writer) int {
+	spec := forgejoSpec
+	if name == "github" {
+		spec = githubSpec
+	}
+	fs := flag.NewFlagSet("revdeck "+name, flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	fs.Usage = func() {}
-	urlFlag := fs.String("url", "", "Forgejo base URL")
-	tokenFlag := fs.String("token", "", "Forgejo API token (default: FORGEJO_TOKEN environment variable)")
+	urlFlag := fs.String("url", "", "web URL (GitHub default: https://github.com)")
+	tokenFlag := fs.String("token", "", "API token")
 	orgFlag := fs.String("org", "", "organization whose repositories are shown")
 	teamFlag := fs.String("team", "", "team repositories: NAME or ORG/NAME")
 	var repoFlags stringList
@@ -74,20 +127,12 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 		_, _ = fmt.Fprintln(errOut, "revdeck: interval must be greater than zero")
 		return 2
 	}
-	instance := strings.TrimSpace(envOrFlag(*urlFlag, "FORGEJO_URL"))
-	token := strings.TrimSpace(*tokenFlag)
-	if token == "" {
-		token = strings.TrimSpace(os.Getenv("FORGEJO_TOKEN"))
-		if configured := strings.TrimSpace(os.Getenv("FORGEJO_URL")); token != "" && configured != "" && strings.TrimRight(configured, "/") != strings.TrimRight(instance, "/") {
-			_, _ = fmt.Fprintln(errOut, "revdeck: --url differs from FORGEJO_URL; set FORGEJO_URL and FORGEJO_TOKEN together for this instance")
-			return 1
-		}
-	}
-	if token == "" {
-		_, _ = fmt.Fprintln(errOut, "revdeck: FORGEJO_TOKEN is required (or pass --token)")
+	instance, token, err := connection(spec, *urlFlag, *tokenFlag)
+	if err != nil {
+		_, _ = fmt.Fprintf(errOut, "revdeck: %v\n", err)
 		return 1
 	}
-	client, err := forgejo.New(instance, token, nil)
+	client, err := newClient(name, instance, token)
 	if err != nil {
 		_, _ = fmt.Fprintf(errOut, "revdeck: %v\n", err)
 		return 1
@@ -95,7 +140,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 
 	setFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
-	selection := selectionFromFlags(setFlags, envOrFlag(*orgFlag, "FORGEJO_ORG"), *teamFlag, repoFlags)
+	selection := selectionFromFlags(spec.envPrefix, setFlags, envOrFlag(*orgFlag, spec.envPrefix+"_ORG"), *teamFlag, repoFlags)
 
 	repos, scope, err := resolveRepositories(ctx, client, selection)
 	if err != nil {
@@ -159,6 +204,52 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+func connection(spec providerSpec, urlFlag, tokenFlag string) (string, string, error) {
+	configured := strings.TrimSpace(os.Getenv(spec.envPrefix + "_URL"))
+	instance := strings.TrimSpace(urlFlag)
+	if instance == "" {
+		instance = configured
+	}
+	if instance == "" {
+		instance = spec.defaultURL
+	}
+	token := strings.TrimSpace(tokenFlag)
+	if token == "" {
+		for _, key := range spec.tokenEnv {
+			if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+				token = value
+				break
+			}
+		}
+		if token != "" {
+			bound := configured
+			if bound == "" {
+				bound = spec.defaultURL
+			}
+			if bound != "" && strings.TrimRight(bound, "/") != strings.TrimRight(instance, "/") {
+				return "", "", fmt.Errorf("--url differs from %s_URL; set %s_URL and %s together for this instance", spec.envPrefix, spec.envPrefix, spec.tokenLabel)
+			}
+		}
+	}
+	if token == "" {
+		return "", "", fmt.Errorf("%s is required (or pass --token)", spec.tokenLabel)
+	}
+	return instance, token, nil
+}
+
+func newClient(name, instance, token string) (provider.Client, error) {
+	switch name {
+	case "forgejo":
+		client, err := forgejo.New(instance, token, nil)
+		return client, err
+	case "github":
+		client, err := github.New(instance, token, nil)
+		return client, err
+	default:
+		return nil, fmt.Errorf("unknown provider")
+	}
+}
+
 // The TUI serializes refreshes. Keep the last known scope on discovery failure.
 func liveLoader(loader board.Loader, sel selection, now func() time.Time) func(context.Context, bool) board.Result {
 	next := now().Add(5 * time.Minute)
@@ -186,7 +277,7 @@ type selection struct {
 	repos        []string
 }
 
-func selectionFromFlags(set map[string]bool, orgFlag, teamFlag string, repoFlags []string) selection {
+func selectionFromFlags(envPrefix string, set map[string]bool, orgFlag, teamFlag string, repoFlags []string) selection {
 	org := strings.TrimSpace(orgFlag)
 
 	cliSelector := set["org"] || set["team"] || len(repoFlags) > 0
@@ -198,8 +289,8 @@ func selectionFromFlags(set map[string]bool, orgFlag, teamFlag string, repoFlags
 		sel.team = strings.TrimSpace(teamFlag)
 		sel.repos = append([]string(nil), repoFlags...)
 	} else {
-		envRepos := splitList(os.Getenv("FORGEJO_REPOS"))
-		envTeam := strings.TrimSpace(os.Getenv("FORGEJO_TEAM"))
+		envRepos := splitList(os.Getenv(envPrefix + "_REPOS"))
+		envTeam := strings.TrimSpace(os.Getenv(envPrefix + "_TEAM"))
 		switch {
 		case len(envRepos) > 0:
 			sel.repos = envRepos
@@ -224,15 +315,15 @@ func selectionFromFlags(set map[string]bool, orgFlag, teamFlag string, repoFlags
 	return sel
 }
 
-func resolveRepositories(ctx context.Context, client *forgejo.Client, sel selection) ([]forgejo.Repository, string, error) {
+func resolveRepositories(ctx context.Context, client provider.Client, sel selection) ([]provider.Repository, string, error) {
 	if (sel.orgSelected && sel.org == "") || (sel.teamSelected && sel.teamOrg == "") {
 		return nil, "", errors.New("specify --org, --team ORG/NAME or --repo OWNER/NAME")
 	}
 	if sel.teamSelected && sel.team == "" {
 		return nil, "", errors.New("team name is empty")
 	}
-	byName := map[string]forgejo.Repository{}
-	addRepo := func(repo forgejo.Repository, skipArchived bool) {
+	byName := map[string]provider.Repository{}
+	addRepo := func(repo provider.Repository, skipArchived bool) {
 		if skipArchived && repo.Archived {
 			return
 		}
@@ -245,7 +336,7 @@ func resolveRepositories(ctx context.Context, client *forgejo.Client, sel select
 			byName[key] = repo
 		}
 	}
-	addList := func(repos []forgejo.Repository, skipArchived bool) {
+	addList := func(repos []provider.Repository, skipArchived bool) {
 		for _, repo := range repos {
 			addRepo(repo, skipArchived)
 		}
@@ -273,7 +364,7 @@ func resolveRepositories(ctx context.Context, client *forgejo.Client, sel select
 		addRepo(repo, false)
 	}
 
-	repos := make([]forgejo.Repository, 0, len(byName))
+	repos := make([]provider.Repository, 0, len(byName))
 	for _, repo := range byName {
 		repos = append(repos, repo)
 	}
@@ -285,10 +376,10 @@ func resolveRepositories(ctx context.Context, client *forgejo.Client, sel select
 	return repos, scope, nil
 }
 
-func parseRepoSpec(spec, defaultOrg string) (forgejo.Repository, error) {
+func parseRepoSpec(spec, defaultOrg string) (provider.Repository, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
-		return forgejo.Repository{}, errors.New("empty repository")
+		return provider.Repository{}, errors.New("empty repository")
 	}
 	owner, name := defaultOrg, spec
 	if slash := strings.IndexByte(spec, '/'); slash >= 0 {
@@ -296,13 +387,13 @@ func parseRepoSpec(spec, defaultOrg string) (forgejo.Repository, error) {
 		name = strings.TrimSpace(spec[slash+1:])
 	}
 	if owner == "" || name == "" || strings.Contains(name, "/") {
-		return forgejo.Repository{}, fmt.Errorf("invalid repository %q (expected owner/name)", spec)
+		return provider.Repository{}, fmt.Errorf("invalid repository %q (expected owner/name)", spec)
 	}
 	full := owner + "/" + name
-	return forgejo.Repository{Name: name, FullName: full}, nil
+	return provider.Repository{Name: name, FullName: full}, nil
 }
 
-func buildScope(sel selection, repos []forgejo.Repository) string {
+func buildScope(sel selection, repos []provider.Repository) string {
 	count := fmt.Sprintf("%d Repos", len(repos))
 	if len(repos) == 1 {
 		count = "1 Repo"
@@ -341,7 +432,7 @@ func browserCommand(instance, target string) (*exec.Cmd, error) {
 	}
 	u, err := url.Parse(target)
 	if err != nil || u.User != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Scheme != base.Scheme || !strings.EqualFold(u.Host, base.Host) || strings.Contains(target, "\\") {
-		return nil, errors.New("refusing to open a URL outside the configured Forgejo origin")
+		return nil, errors.New("refusing to open a URL outside the configured origin")
 	}
 	tool := "xdg-open"
 	if runtime.GOOS == "darwin" {
@@ -350,9 +441,10 @@ func browserCommand(instance, target string) (*exec.Cmd, error) {
 	cmd := exec.Command(tool, u.String())
 	cmd.Env = []string{}
 	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "FORGEJO_TOKEN=") {
-			cmd.Env = append(cmd.Env, v)
+		if strings.HasPrefix(v, "FORGEJO_TOKEN=") || strings.HasPrefix(v, "GITHUB_TOKEN=") || strings.HasPrefix(v, "GH_TOKEN=") {
+			continue
 		}
+		cmd.Env = append(cmd.Env, v)
 	}
 	return cmd, nil
 }
@@ -394,20 +486,24 @@ func colorAllowed(w io.Writer) bool {
 	return false
 }
 
-const helpText = `revdeck — live view of open Forgejo pull requests
+const helpText = `revdeck — live board for open Forgejo and GitHub pull requests
 
 Usage:
-  revdeck [flags]
+  revdeck github [flags]     (alias: revdeck gh)
+  revdeck forgejo [flags]    (alias: revdeck fj)
+  revdeck --version
+  revdeck --help
 
-Repository selection (defaults to FORGEJO_ORG):
-  --org ORG          repositories of an organization
+Repository selection:
+  --org ORG          repositories of an organization (GitHub also users)
   --team NAME        repositories of a team (NAME or ORG/NAME); replaces --org
   --repo OWNER/NAME  explicit repository; repeatable or comma-separated
                      (adds to --org or --team)
 
 Connection:
-  --url URL          Forgejo URL (env FORGEJO_URL)
-  --token TOKEN      API token (env FORGEJO_TOKEN is preferred)
+  --url URL          web URL (Forgejo: required; GitHub default:
+                     https://github.com; set the URL for GitHub Enterprise)
+  --token TOKEN      API token (or the provider environment variable)
 
 View:
   --interval 60s     refresh interval of the live view
@@ -418,7 +514,13 @@ View:
   -h, --help         show this help
 
 Environment:
-  FORGEJO_URL, FORGEJO_TOKEN, FORGEJO_ORG, FORGEJO_TEAM, FORGEJO_REPOS
+  Forgejo: FORGEJO_URL, FORGEJO_TOKEN, FORGEJO_ORG, FORGEJO_TEAM, FORGEJO_REPOS
+  GitHub:  GITHUB_URL, GH_TOKEN, GITHUB_TOKEN, GITHUB_ORG, GITHUB_TEAM,
+           GITHUB_REPOS
+
+With no selection flags, revdeck uses the selected provider's first available
+value from *_REPOS, *_TEAM, then *_ORG. Set URL and token together when
+switching instances.
 
 Live keys:
   ↑/↓ or j/k         move selection (g/G first/last, PgUp/PgDn)

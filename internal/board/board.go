@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/flubbes/revdeck/internal/forgejo"
+	"github.com/flubbes/revdeck/internal/provider"
 )
 
 // State values are ordered by review priority, highest priority first.
@@ -86,7 +86,7 @@ func (i Item) LinesChanged() int {
 }
 
 // NewItem builds a board item from a Forgejo pull request and its reviews.
-func NewItem(repo forgejo.Repository, pull forgejo.Pull, reviews []forgejo.Review, commits int) Item {
+func NewItem(repo provider.Repository, pull provider.Pull, reviews []provider.Review, commits int) Item {
 	owner, name := splitRepoName(repo.Full())
 	assignees := collectAssignees(pull)
 	reviewers, approvers, stale, changes := classifyReviews(reviews)
@@ -146,7 +146,7 @@ func splitRepoName(full string) (string, string) {
 // collectAssignees returns only explicit assignees. Requested reviewers and
 // reviewer teams mean that a review was requested, not that someone is
 // assigned to the pull request, so they do not mark it as in review.
-func collectAssignees(pull forgejo.Pull) []string {
+func collectAssignees(pull provider.Pull) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(login string) {
@@ -177,7 +177,7 @@ type reviewRecord struct {
 
 // The latest decisive review per reviewer wins; comments mark a pull
 // request as reviewed but do not replace an approval or change request.
-func classifyReviews(reviews []forgejo.Review) (reviewers, approvers []string, stale, changesRequested bool) {
+func classifyReviews(reviews []provider.Review) (reviewers, approvers []string, stale, changesRequested bool) {
 	reviewerSet := map[string]bool{}
 	latest := map[string]reviewRecord{}
 
@@ -228,7 +228,7 @@ func classifyReviews(reviews []forgejo.Review) (reviewers, approvers []string, s
 	return reviewers, approvers, stale, changesRequested
 }
 
-func reviewTime(review forgejo.Review) (time.Time, bool) {
+func reviewTime(review provider.Review) (time.Time, bool) {
 	if review.SubmittedAt != nil && !review.SubmittedAt.IsZero() {
 		return *review.SubmittedAt, true
 	}

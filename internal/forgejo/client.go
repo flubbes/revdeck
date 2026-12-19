@@ -15,7 +15,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
+
+	"github.com/flubbes/revdeck/internal/apiclient"
+	"github.com/flubbes/revdeck/internal/provider"
 )
 
 const (
@@ -24,101 +26,26 @@ const (
 )
 
 // Repository is a Forgejo repository reference.
-type Repository struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	FullName string `json:"full_name"`
-	Owner    struct {
-		Login string `json:"login"`
-	} `json:"owner"`
-	Archived bool `json:"archived"`
-}
-
-// Full returns owner/name.
-func (r Repository) Full() string {
-	if r.FullName != "" {
-		return r.FullName
-	}
-	if r.Owner.Login != "" {
-		return r.Owner.Login + "/" + r.Name
-	}
-	return r.Name
-}
+type Repository = provider.Repository
 
 // User is the login-bearing subset of a Forgejo user.
-type User struct {
-	Login string `json:"login"`
-}
+type User = provider.User
 
 // Team is the subset of a Forgejo team needed to resolve team repositories.
-type Team struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-}
+type Team = provider.Team
 
-// Pull is the subset of an open pull request shown by the board. Forgejo
-// already includes additions, deletions and changed_files in list responses.
-type Pull struct {
-	Number                  int       `json:"number"`
-	Title                   string    `json:"title"`
-	State                   string    `json:"state"`
-	Draft                   bool      `json:"draft"`
-	HTMLURL                 string    `json:"html_url"`
-	User                    User      `json:"user"`
-	Assignee                *User     `json:"assignee"`
-	Assignees               []User    `json:"assignees"`
-	RequestedReviewers      []User    `json:"requested_reviewers"`
-	RequestedReviewersTeams []Team    `json:"requested_reviewers_teams"`
-	Additions               int       `json:"additions"`
-	Deletions               int       `json:"deletions"`
-	ChangedFiles            int       `json:"changed_files"`
-	Mergeable               *bool     `json:"mergeable"`
-	CreatedAt               time.Time `json:"created_at"`
-	UpdatedAt               time.Time `json:"updated_at"`
-	MergeBase               string    `json:"merge_base"`
-	Head                    struct {
-		SHA string `json:"sha"`
-	} `json:"head"`
-	Base struct {
-		SHA string `json:"sha"`
-	} `json:"base"`
-}
+// Pull is the subset of an open pull request shown by the board.
+type Pull = provider.Pull
 
 // Review is a submitted pull request review.
-type Review struct {
-	ID          int64      `json:"id"`
-	User        User       `json:"user"`
-	State       string     `json:"state"`
-	Official    bool       `json:"official"`
-	Dismissed   bool       `json:"dismissed"`
-	Stale       bool       `json:"stale"`
-	SubmittedAt *time.Time `json:"submitted_at"`
-	UpdatedAt   *time.Time `json:"updated_at"`
-}
+type Review = provider.Review
 
 type compareResponse struct {
 	TotalCommits int `json:"total_commits"`
 }
 
 // HTTPError is a non-successful Forgejo API response.
-type HTTPError struct {
-	Method     string
-	Path       string
-	StatusCode int
-	Status     string
-	Message    string
-}
-
-func (e *HTTPError) Error() string {
-	msg := fmt.Sprintf("%s %s: %s", e.Method, e.Path, e.Status)
-	if e.Message != "" {
-		msg += ": " + e.Message
-	}
-	if e.StatusCode == http.StatusUnauthorized || e.StatusCode == http.StatusForbidden {
-		msg += " (check token, scopes and instance url)"
-	}
-	return msg
-}
+type HTTPError = apiclient.HTTPError
 
 // Client talks to a single Forgejo instance. It only issues GET requests.
 type Client struct {
@@ -191,7 +118,7 @@ func (c *Client) ListTeamRepositories(ctx context.Context, org, teamName string)
 
 // ListOpenPulls returns the open pull requests of a repository.
 func (c *Client) ListOpenPulls(ctx context.Context, repo Repository) ([]Pull, error) {
-	owner, name, err := splitRepo(repo)
+	owner, name, err := repo.Parts()
 	if err != nil {
 		return nil, err
 	}
@@ -208,9 +135,22 @@ func (c *Client) ListOpenPulls(ctx context.Context, repo Repository) ([]Pull, er
 	return open, nil
 }
 
+// LoadPull returns the reviews and commit count for one open pull request.
+func (c *Client) LoadPull(ctx context.Context, repo Repository, pull Pull) (provider.PullDetails, error) {
+	reviews, err := c.ListReviews(ctx, repo, pull.Number)
+	if err != nil {
+		return provider.PullDetails{}, err
+	}
+	commits, err := c.CommitCount(ctx, repo, pull)
+	if err != nil {
+		return provider.PullDetails{}, err
+	}
+	return provider.PullDetails{Pull: pull, Reviews: reviews, Commits: commits}, nil
+}
+
 // ListReviews returns the reviews of a pull request.
 func (c *Client) ListReviews(ctx context.Context, repo Repository, number int) ([]Review, error) {
-	owner, name, err := splitRepo(repo)
+	owner, name, err := repo.Parts()
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +162,7 @@ func (c *Client) ListReviews(ctx context.Context, repo Repository, number int) (
 // compare endpoint from the merge base to the head, which reports
 // total_commits independently of diff truncation.
 func (c *Client) CommitCount(ctx context.Context, repo Repository, pull Pull) (int, error) {
-	owner, name, err := splitRepo(repo)
+	owner, name, err := repo.Parts()
 	if err != nil {
 		return 0, err
 	}
@@ -259,62 +199,6 @@ func (c *Client) CommitCount(ctx context.Context, repo Repository, pull Pull) (i
 		return 0, err
 	}
 	return len(commits), nil
-}
-
-func cleanMessage(message string) string {
-	cleaned := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r) {
-			return ' '
-		}
-		return r
-	}, message)
-	return strings.Join(strings.Fields(cleaned), " ")
-}
-
-// errorMessage extracts a short human-readable message from an API error.
-// HTML error pages (for example a proxy or login 403) are not echoed; the
-// HTTP status line is enough and a full page would bury the CLI error.
-func errorMessage(body []byte, contentType string) string {
-	var payload struct {
-		Message string `json:"message"`
-		Error   string `json:"error"`
-	}
-	if json.Unmarshal(body, &payload) == nil {
-		message := cleanMessage(payload.Message)
-		if message == "" {
-			message = cleanMessage(payload.Error)
-		}
-		if message != "" {
-			return message
-		}
-	}
-	text := strings.TrimSpace(string(body))
-	if text == "" {
-		return ""
-	}
-	lower := strings.ToLower(text)
-	if strings.Contains(contentType, "text/html") || strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
-		return ""
-	}
-	return cleanMessage(text)
-}
-
-func truncateMessage(message string) string {
-	const maxRunes = 200
-	runes := []rune(message)
-	if len(runes) <= maxRunes {
-		return message
-	}
-	return string(runes[:maxRunes]) + "…"
-}
-
-func splitRepo(repo Repository) (string, string, error) {
-	full := repo.Full()
-	parts := strings.SplitN(full, "/", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", fmt.Errorf("invalid repository %q", full)
-	}
-	return parts[0], parts[1], nil
 }
 
 func listPages[T any](ctx context.Context, c *Client, path string, query url.Values) ([]T, error) {
@@ -370,14 +254,8 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		message := errorMessage(body, resp.Header.Get("Content-Type"))
-		if c.token != "" {
-			message = strings.ReplaceAll(message, c.token, "[redacted]")
-		}
-		message = truncateMessage(message)
-		status := fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
-		return nil, &HTTPError{Method: http.MethodGet, Path: path, StatusCode: resp.StatusCode, Status: status, Message: message}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, apiclient.MaxErrorBody))
+		return nil, apiclient.NewError(http.MethodGet, path, resp.StatusCode, resp.Header.Get("Content-Type"), body, c.token)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return nil, fmt.Errorf("decode %s: %w", path, err)

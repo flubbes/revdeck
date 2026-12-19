@@ -5,7 +5,7 @@
 1. For public contributions, fork Revdeck and create a feature branch in your
    fork from the latest upstream `main`. Maintainers can use a branch in this
    repository.
-2. Keep the Forgejo client GET-only and the board readable in monochrome.
+2. Keep the Forgejo and GitHub clients GET-only and the board readable in monochrome.
    Add tests for changed behavior and update the documentation where needed.
 3. Before pushing, review what you are sharing. Use invented data and reserved
    example domains in fixtures, screenshots and reports. Secret scanners can
@@ -17,7 +17,7 @@
 
 ## Local checks
 
-Tests use synthetic HTTP servers. No Forgejo account or token is needed.
+Tests use synthetic HTTP servers. No Forgejo or GitHub account or token is needed.
 
 ```sh
 go mod tidy -diff

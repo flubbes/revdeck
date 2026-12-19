@@ -9,7 +9,7 @@ If a credential was exposed, revoke it at its issuer immediately. Notify the
 maintainer privately with the affected commit or log location. Coordinate
 removal from history, logs and artifacts before any publication.
 
-Revdeck reads Forgejo data using a token supplied at runtime. Use a dedicated
-read-only token and verify the host before connecting. Treat terminal captures
+Revdeck reads Forgejo or GitHub data using a token supplied at runtime. Use a
+dedicated read-only token and verify the host before connecting. Treat terminal captures
 and JSON exports as sensitive. They can contain private repository names,
 usernames, pull request titles, URLs and errors.
