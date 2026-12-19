@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -379,6 +381,115 @@ func TestLoaderEmptyRepos(t *testing.T) {
 	result := loader.Load(context.Background())
 	if len(result.Items) != 0 || len(result.Errors) != 0 || result.FetchedAt.IsZero() {
 		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestLoaderFetchesPullRequestsConcurrently(t *testing.T) {
+	var active, peak atomic.Int32
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("read-only violation: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "read-only", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		encode := func(payload any) {
+			if err := json.NewEncoder(w).Encode(payload); err != nil {
+				t.Errorf("encode response: %v", err)
+			}
+		}
+		switch r.URL.Path {
+		case "/api/v1/repos/acorn/alpha/pulls":
+			encode([]map[string]any{
+				{"number": 1, "title": "one", "merge_base": "base1", "head": map[string]any{"sha": "head1"}},
+				{"number": 2, "title": "two", "merge_base": "base2", "head": map[string]any{"sha": "head2"}},
+			})
+		case "/api/v1/repos/acorn/alpha/pulls/1/reviews", "/api/v1/repos/acorn/alpha/pulls/2/reviews":
+			now := active.Add(1)
+			for {
+				old := peak.Load()
+				if now <= old || peak.CompareAndSwap(old, now) {
+					break
+				}
+			}
+			if now >= 2 {
+				releaseOnce.Do(func() { close(release) })
+			}
+			select {
+			case <-release:
+			case <-time.After(2 * time.Second):
+			}
+			active.Add(-1)
+			encode([]map[string]any{})
+		case "/api/v1/repos/acorn/alpha/compare/base1...head1", "/api/v1/repos/acorn/alpha/compare/base2...head2":
+			encode(map[string]any{"total_commits": 1})
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := forgejo.New(server.URL, "token", server.Client())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	result := Loader{
+		Client:      client,
+		Repos:       []forgejo.Repository{{Name: "alpha", FullName: "acorn/alpha"}},
+		Concurrency: 1,
+	}.Load(t.Context())
+	if len(result.Errors) != 0 || len(result.Items) != 2 {
+		t.Fatalf("items=%d errors=%v", len(result.Items), result.Errors)
+	}
+	if peak.Load() < 2 {
+		t.Fatalf("peak concurrent review fetches = %d, want at least 2", peak.Load())
+	}
+}
+
+func TestLoaderRejectsRepositoryWhenOnePullFails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("read-only violation: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "read-only", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		encode := func(payload any) {
+			if err := json.NewEncoder(w).Encode(payload); err != nil {
+				t.Errorf("encode response: %v", err)
+			}
+		}
+		switch r.URL.Path {
+		case "/api/v1/repos/acorn/alpha/pulls":
+			encode([]map[string]any{
+				{"number": 1, "title": "one", "merge_base": "base1", "head": map[string]any{"sha": "head1"}},
+				{"number": 2, "title": "two", "merge_base": "base2", "head": map[string]any{"sha": "head2"}},
+			})
+		case "/api/v1/repos/acorn/alpha/pulls/1/reviews":
+			http.Error(w, "reviews down", http.StatusBadGateway)
+		case "/api/v1/repos/acorn/alpha/pulls/2/reviews":
+			encode([]map[string]any{})
+		case "/api/v1/repos/acorn/alpha/compare/base1...head1", "/api/v1/repos/acorn/alpha/compare/base2...head2":
+			encode(map[string]any{"total_commits": 1})
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := forgejo.New(server.URL, "token", server.Client())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	result := Loader{
+		Client:      client,
+		Repos:       []forgejo.Repository{{Name: "alpha", FullName: "acorn/alpha"}},
+		Concurrency: 1,
+	}.Load(t.Context())
+	if len(result.Items) != 0 || len(result.Errors) != 1 || result.Errors[0].Repository != "acorn/alpha" {
+		t.Fatalf("items=%d errors=%v", len(result.Items), result.Errors)
 	}
 }
 
