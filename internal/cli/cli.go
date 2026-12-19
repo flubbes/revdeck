@@ -47,7 +47,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 	teamFlag := fs.String("team", "", "team repositories: NAME or ORG/NAME")
 	var repoFlags stringList
 	fs.Var(&repoFlags, "repo", "explicit repository (owner/name); repeatable or comma-separated")
-	intervalFlag := fs.Duration("interval", 15*time.Second, "refresh interval for the live view")
+	intervalFlag := fs.Duration("interval", 60*time.Second, "refresh interval for the live view")
 	onceFlag := fs.Bool("once", false, "fetch once and print a plain snapshot")
 	jsonFlag := fs.Bool("json", false, "fetch once and print JSON")
 	noColorFlag := fs.Bool("no-color", false, "disable colors")
@@ -399,7 +399,7 @@ Connection:
   --token TOKEN      API token (env FORGEJO_TOKEN is preferred)
 
 View:
-  --interval 15s     refresh interval of the live view
+  --interval 60s     refresh interval of the live view
   --once             fetch once and print a plain snapshot
   --json             fetch once and print JSON
   --no-color         disable colors (also honors NO_COLOR and TERM=dumb)
