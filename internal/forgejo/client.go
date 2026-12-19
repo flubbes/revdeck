@@ -4,17 +4,13 @@ package forgejo
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/flubbes/revdeck/internal/apiclient"
 	"github.com/flubbes/revdeck/internal/provider"
@@ -49,51 +45,29 @@ type HTTPError = apiclient.HTTPError
 
 // Client talks to a single Forgejo instance. It only issues GET requests.
 type Client struct {
-	baseURL   string
-	token     string
-	http      *http.Client
+	api       *apiclient.Client
 	compareMu sync.Mutex
 	counts    map[string]int
 }
 
-// New creates a client. baseURL may be the instance root or already end in
+// New creates a client. instanceURL may be the instance root or already end in
 // /api/v1.
-func New(baseURL, token string, httpClient *http.Client) (*Client, error) {
-	baseURL = strings.TrimSpace(baseURL)
-	if baseURL == "" {
-		return nil, errors.New("forgejo url is required")
+func New(instanceURL, token string, httpClient *http.Client) (*Client, error) {
+	if _, err := apiclient.ParseInstanceURL("forgejo", instanceURL); err != nil {
+		return nil, err
 	}
-	parsed, err := url.Parse(baseURL)
-	if err != nil {
-		return nil, errors.New("invalid forgejo url")
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, errors.New("forgejo url must use http or https")
-	}
-	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery {
-		return nil, errors.New("forgejo url must not contain credentials, query or fragment")
-	}
-	if parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
-		return nil, errors.New("forgejo url must use https outside loopback")
-	}
-	if parsed.Hostname() == "" {
-		return nil, errors.New("forgejo url has no host")
-	}
-	base := strings.TrimRight(baseURL, "/")
+	base := strings.TrimRight(strings.TrimSpace(instanceURL), "/")
 	if !strings.HasSuffix(base, "/api/v1") {
 		base += "/api/v1"
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 20 * time.Second}
-	}
-	transport := *httpClient
-	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{baseURL: base, token: token, http: &transport, counts: make(map[string]int)}, nil
-}
-
-func isLoopbackHost(host string) bool {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	return host == "localhost" || strings.HasSuffix(host, ".localhost") || net.ParseIP(host).IsLoopback()
+	api := apiclient.NewClient(apiclient.Config{
+		BaseURL:    base,
+		Token:      token,
+		AuthScheme: "token",
+		Header:     map[string]string{"Accept": "application/json"},
+		HTTPClient: httpClient,
+	})
+	return &Client{api: api, counts: make(map[string]int)}, nil
 }
 
 // ListOrgRepositories returns every repository in an organization.
@@ -182,7 +156,7 @@ func (c *Client) CommitCount(ctx context.Context, repo Repository, pull Pull) (i
 			return count, nil
 		}
 		var compare compareResponse
-		_, err := c.getJSON(ctx, path, nil, &compare)
+		_, err := c.api.GetJSON(ctx, path, nil, &compare)
 		if err == nil {
 			c.compareMu.Lock()
 			if len(c.counts) >= 4096 {
@@ -219,7 +193,7 @@ func listPages[T any](ctx context.Context, c *Client, path string, query url.Val
 		q.Set("limit", strconv.Itoa(pageSize))
 		q.Set("page", strconv.Itoa(page))
 		var items []T
-		headers, err := c.getJSON(ctx, path, q, &items)
+		headers, err := c.api.GetJSON(ctx, path, q, &items)
 		if err != nil {
 			return nil, err
 		}
@@ -237,33 +211,4 @@ func listPages[T any](ctx context.Context, c *Client, path string, query url.Val
 			return all, nil
 		}
 	}
-}
-
-func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out any) (http.Header, error) {
-	endpoint := c.baseURL + path
-	if len(query) > 0 {
-		endpoint += "?" + query.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "token "+c.token)
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "revdeck")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, apiclient.MaxErrorBody))
-		return nil, apiclient.NewError(http.MethodGet, path, resp.StatusCode, resp.Header.Get("Content-Type"), body, c.token)
-	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", path, err)
-	}
-	return resp.Header, nil
 }

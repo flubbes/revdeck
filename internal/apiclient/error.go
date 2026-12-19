@@ -1,16 +1,18 @@
-// Package apiclient sanitizes errors returned by forge HTTP APIs.
+// Package apiclient is the read-only HTTP layer shared by the forge clients.
 package apiclient
 
 import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
-// MaxErrorBody limits how much response body is read for an API error.
-const MaxErrorBody = 64 << 10
+// maxErrorBody limits how much response body is read for an API error.
+const maxErrorBody = 64 << 10
 
 // HTTPError is a non-successful API response.
 type HTTPError struct {
@@ -19,9 +21,20 @@ type HTTPError struct {
 	StatusCode int
 	Status     string
 	Message    string
+	// RateLimited is set when the API refused the request because of a limit.
+	RateLimited bool
+	// RetryAt is when a rate limit ends; zero when the API does not say.
+	RetryAt time.Time
 }
 
 func (e *HTTPError) Error() string {
+	if e.RateLimited {
+		hint := ""
+		if !e.RetryAt.IsZero() {
+			hint = ", retry after " + e.RetryAt.Local().Format("15:04")
+		}
+		return fmt.Sprintf("API rate limit reached%s (%s %s: %s)", hint, e.Method, e.Path, e.Status)
+	}
 	msg := fmt.Sprintf("%s %s: %s", e.Method, e.Path, e.Status)
 	if e.Message != "" {
 		msg += ": " + e.Message
@@ -32,15 +45,40 @@ func (e *HTTPError) Error() string {
 	return msg
 }
 
-// NewError builds a sanitized, token-redacted HTTP error.
-func NewError(method, path string, statusCode int, contentType string, body []byte, token string) *HTTPError {
-	message := errorMessage(body, contentType)
+// newError builds a sanitized, token-redacted HTTP error.
+func newError(path string, resp *http.Response, body []byte, token string, now time.Time) *HTTPError {
+	message := errorMessage(body, resp.Header.Get("Content-Type"))
 	if token != "" {
 		message = strings.ReplaceAll(message, token, "[redacted]")
 	}
-	message = truncateMessage(message)
-	status := fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode))
-	return &HTTPError{Method: method, Path: path, StatusCode: statusCode, Status: status, Message: message}
+	limited, retryAt := rateLimit(resp, now)
+	return &HTTPError{
+		Method:      http.MethodGet,
+		Path:        path,
+		StatusCode:  resp.StatusCode,
+		Status:      fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)),
+		Message:     truncateMessage(message),
+		RateLimited: limited,
+		RetryAt:     retryAt,
+	}
+}
+
+// rateLimit tells a rate limit apart from missing permissions: GitHub uses 403
+// for both and marks limits with Retry-After or an exhausted quota.
+func rateLimit(resp *http.Response, now time.Time) (bool, time.Time) {
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+		return false, time.Time{}
+	}
+	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds >= 0 {
+		return true, now.Add(time.Duration(seconds) * time.Second)
+	}
+	if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+			return true, time.Unix(reset, 0)
+		}
+		return true, time.Time{}
+	}
+	return resp.StatusCode == http.StatusTooManyRequests, time.Time{}
 }
 
 func cleanMessage(message string) string {

@@ -4,16 +4,12 @@ package github
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/flubbes/revdeck/internal/apiclient"
 	"github.com/flubbes/revdeck/internal/provider"
@@ -27,51 +23,32 @@ const (
 
 // Client talks to a single GitHub instance. It only issues GET requests.
 type Client struct {
-	baseURL string
-	token   string
-	http    *http.Client
+	api *apiclient.Client
 }
 
 // New creates a client from the GitHub web URL, for example
 // https://github.com or a GitHub Enterprise Server URL.
 func New(instanceURL, token string, httpClient *http.Client) (*Client, error) {
-	instanceURL = strings.TrimSpace(instanceURL)
-	if instanceURL == "" {
-		return nil, errors.New("github url is required")
-	}
-	parsed, err := url.Parse(instanceURL)
+	parsed, err := apiclient.ParseInstanceURL("github", instanceURL)
 	if err != nil {
-		return nil, errors.New("invalid github url")
+		return nil, err
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, errors.New("github url must use http or https")
-	}
-	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery {
-		return nil, errors.New("github url must not contain credentials, query or fragment")
-	}
-	if parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
-		return nil, errors.New("github url must use https outside loopback")
-	}
-	if parsed.Hostname() == "" {
-		return nil, errors.New("github url has no host")
-	}
-	base := strings.TrimRight(instanceURL, "/")
+	base := strings.TrimRight(strings.TrimSpace(instanceURL), "/")
 	if strings.EqualFold(parsed.Hostname(), "github.com") && parsed.Port() == "" {
 		base = "https://api.github.com"
 	} else if !strings.HasSuffix(strings.ToLower(base), "/api/v3") {
 		base += "/api/v3"
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 20 * time.Second}
-	}
-	transport := *httpClient
-	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{baseURL: base, token: token, http: &transport}, nil
-}
-
-func isLoopbackHost(host string) bool {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	return host == "localhost" || strings.HasSuffix(host, ".localhost") || net.ParseIP(host).IsLoopback()
+	return &Client{api: apiclient.NewClient(apiclient.Config{
+		BaseURL:    base,
+		Token:      token,
+		AuthScheme: "Bearer",
+		Header: map[string]string{
+			"Accept":               "application/vnd.github+json",
+			"X-GitHub-Api-Version": apiVersion,
+		},
+		HTTPClient: httpClient,
+	})}, nil
 }
 
 // ListOrgRepositories returns repositories of an organization, or of a
@@ -86,7 +63,7 @@ func (c *Client) ListOrgRepositories(ctx context.Context, org string) ([]provide
 		return nil, err
 	}
 	var viewer provider.User
-	if _, viewerErr := c.getJSON(ctx, "/user", nil, &viewer); viewerErr == nil && strings.EqualFold(viewer.Login, org) {
+	if _, viewerErr := c.api.GetJSON(ctx, "/user", nil, &viewer); viewerErr == nil && strings.EqualFold(viewer.Login, org) {
 		return listPages[provider.Repository](ctx, c, "/user/repos", url.Values{"affiliation": {"owner"}})
 	}
 	return listPages[provider.Repository](ctx, c, "/users/"+url.PathEscape(org)+"/repos", nil)
@@ -146,7 +123,7 @@ func (c *Client) LoadPull(ctx context.Context, repo provider.Repository, pull pr
 	}
 	pullPath := fmt.Sprintf("%s/pulls/%d", path, pull.Number)
 	var detailed provider.Pull
-	if _, err := c.getJSON(ctx, pullPath, nil, &detailed); err != nil {
+	if _, err := c.api.GetJSON(ctx, pullPath, nil, &detailed); err != nil {
 		return provider.PullDetails{}, err
 	}
 	reviews, err := listPages[provider.Review](ctx, c, pullPath+"/reviews", nil)
@@ -203,7 +180,7 @@ func listPages[T any](ctx context.Context, c *Client, path string, query url.Val
 		q.Set("per_page", strconv.Itoa(pageSize))
 		q.Set("page", strconv.Itoa(page))
 		var items []T
-		headers, err := c.getJSON(ctx, path, q, &items)
+		headers, err := c.api.GetJSON(ctx, path, q, &items)
 		if err != nil {
 			return nil, err
 		}
@@ -216,34 +193,4 @@ func listPages[T any](ctx context.Context, c *Client, path string, query url.Val
 			return all, nil
 		}
 	}
-}
-
-func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out any) (http.Header, error) {
-	endpoint := c.baseURL + path
-	if len(query) > 0 {
-		endpoint += "?" + query.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", apiVersion)
-	req.Header.Set("User-Agent", "revdeck")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, apiclient.MaxErrorBody))
-		return nil, apiclient.NewError(http.MethodGet, path, resp.StatusCode, resp.Header.Get("Content-Type"), body, c.token)
-	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", path, err)
-	}
-	return resp.Header, nil
 }
