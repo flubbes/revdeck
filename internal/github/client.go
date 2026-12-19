@@ -49,7 +49,7 @@ func New(instanceURL, token string, httpClient *http.Client) (*Client, error) {
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery {
 		return nil, errors.New("github url must not contain credentials, query or fragment")
 	}
-	if parsed.Scheme == "http" && !net.ParseIP(parsed.Hostname()).IsLoopback() {
+	if parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
 		return nil, errors.New("github url must use https outside loopback")
 	}
 	if parsed.Hostname() == "" {
@@ -67,6 +67,11 @@ func New(instanceURL, token string, httpClient *http.Client) (*Client, error) {
 	transport := *httpClient
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{baseURL: base, token: token, http: &transport}, nil
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || net.ParseIP(host).IsLoopback()
 }
 
 // ListOrgRepositories returns repositories of an organization, or of a
