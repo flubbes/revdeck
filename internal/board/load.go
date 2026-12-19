@@ -101,22 +101,68 @@ dispatch:
 	return result
 }
 
+// pullConcurrency bounds parallel review and commit requests for one
+// repository's open pull requests.
+const pullConcurrency = 4
+
 func (l Loader) loadRepo(ctx context.Context, repo forgejo.Repository) ([]Item, error) {
 	pulls, err := l.Client.ListOpenPulls(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	items := make([]Item, 0, len(pulls))
-	for _, pull := range pulls {
-		reviews, err := l.Client.ListReviews(ctx, repo, pull.Number)
-		if err != nil {
-			return nil, err
+	if len(pulls) == 0 {
+		return nil, nil
+	}
+	items := make([]Item, len(pulls))
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	workers := min(pullConcurrency, len(pulls))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	var firstErr error
+	var errOnce sync.Once
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for index := range jobs {
+				pull := pulls[index]
+				reviews, err := l.Client.ListReviews(runCtx, repo, pull.Number)
+				if err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						cancel()
+					})
+					return
+				}
+				commits, err := l.Client.CommitCount(runCtx, repo, pull)
+				if err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						cancel()
+					})
+					return
+				}
+				items[index] = NewItem(repo, pull, reviews, commits)
+			}
+		}()
+	}
+dispatch:
+	for index := range pulls {
+		select {
+		case jobs <- index:
+		case <-runCtx.Done():
+			break dispatch
 		}
-		commits, err := l.Client.CommitCount(ctx, repo, pull)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, NewItem(repo, pull, reviews, commits))
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
