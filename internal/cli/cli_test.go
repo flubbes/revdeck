@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -230,6 +231,136 @@ func TestTeamWithOrgPrefix(t *testing.T) {
 		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
 	}
 	if !strings.Contains(out.String(), "acorn/bots · 2 Repos") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+func TestSelectionFromEnvironmentAndFlags(t *testing.T) {
+	tests := []struct {
+		name      string
+		env       map[string]string
+		set       map[string]bool
+		orgFlag   string
+		teamFlag  string
+		repoFlags []string
+		want      selection
+	}{
+		{
+			name:    "environment repositories win over team and organization",
+			env:     map[string]string{"FORGEJO_REPOS": " acorn/alpha , acorn/beta ", "FORGEJO_TEAM": "acorn/bots", "FORGEJO_ORG": "acorn"},
+			orgFlag: "acorn",
+			want:    selection{org: "acorn", repos: []string{"acorn/alpha", "acorn/beta"}},
+		},
+		{
+			name:    "environment team uses configured organization",
+			env:     map[string]string{"FORGEJO_TEAM": "bots", "FORGEJO_ORG": "acorn"},
+			orgFlag: "acorn",
+			want:    selection{org: "acorn", team: "bots", teamSelected: true, teamOrg: "acorn"},
+		},
+		{
+			name:    "qualified environment team overrides organization",
+			env:     map[string]string{"FORGEJO_TEAM": "other/bots", "FORGEJO_ORG": "acorn"},
+			orgFlag: "acorn",
+			want:    selection{org: "acorn", team: "bots", teamSelected: true, teamOrg: "other"},
+		},
+		{
+			name:    "environment organization is the default scope",
+			env:     map[string]string{"FORGEJO_ORG": "acorn"},
+			orgFlag: "acorn",
+			set:     map[string]bool{},
+			want:    selection{org: "acorn", orgSelected: true},
+		},
+		{
+			name:    "organization flag overrides environment selection",
+			env:     map[string]string{"FORGEJO_REPOS": "acorn/alpha", "FORGEJO_TEAM": "acorn/bots", "FORGEJO_ORG": "acorn"},
+			set:     map[string]bool{"org": true},
+			orgFlag: "acorn",
+			want:    selection{org: "acorn", orgSelected: true},
+		},
+		{
+			name:     "team flag overrides environment repositories",
+			env:      map[string]string{"FORGEJO_REPOS": "acorn/alpha", "FORGEJO_TEAM": "acorn/bots", "FORGEJO_ORG": "other"},
+			set:      map[string]bool{"org": true, "team": true},
+			orgFlag:  "acorn",
+			teamFlag: "platform",
+			want:     selection{org: "acorn", team: "platform", teamSelected: true, teamOrg: "acorn"},
+		},
+		{
+			name:      "repository flags override environment team",
+			env:       map[string]string{"FORGEJO_TEAM": "acorn/bots", "FORGEJO_ORG": "acorn"},
+			set:       map[string]bool{"repo": true},
+			orgFlag:   "acorn",
+			repoFlags: []string{"acorn/alpha"},
+			want:      selection{org: "acorn", repos: []string{"acorn/alpha"}},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cleanEnv(t)
+			for key, value := range test.env {
+				t.Setenv(key, value)
+			}
+			orgFlag := test.orgFlag
+			if orgFlag == "" {
+				orgFlag = envOrFlag("", "FORGEJO_ORG")
+			}
+			got := selectionFromFlags(test.set, orgFlag, test.teamFlag, test.repoFlags)
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("selection = %+v, want %+v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestEnvRepositoriesWinOverTeam(t *testing.T) {
+	cleanEnv(t)
+	server := newFakeServer(t)
+	t.Setenv("FORGEJO_URL", server.URL)
+	t.Setenv("FORGEJO_TOKEN", "test-token")
+	t.Setenv("FORGEJO_REPOS", "acorn/alpha")
+	t.Setenv("FORGEJO_TEAM", "acorn/bots")
+	t.Setenv("FORGEJO_ORG", "acorn")
+	var out, errOut strings.Builder
+	code := Run(t.Context(), []string{"--once", "--no-color"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "acorn/alpha") || !strings.Contains(out.String(), "#1") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+func TestEnvTeamUsesOrganization(t *testing.T) {
+	cleanEnv(t)
+	server := newFakeServer(t)
+	t.Setenv("FORGEJO_URL", server.URL)
+	t.Setenv("FORGEJO_TOKEN", "test-token")
+	t.Setenv("FORGEJO_ORG", "acorn")
+	t.Setenv("FORGEJO_TEAM", "bots")
+	var out, errOut strings.Builder
+	code := Run(t.Context(), []string{"--once", "--no-color"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "acorn/bots · 2 Repos") || !strings.Contains(out.String(), "#1") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+func TestExplicitRepositoryOverridesEnvironment(t *testing.T) {
+	cleanEnv(t)
+	server := newFakeServer(t)
+	t.Setenv("FORGEJO_URL", server.URL)
+	t.Setenv("FORGEJO_TOKEN", "test-token")
+	t.Setenv("FORGEJO_REPOS", "acorn/beta")
+	t.Setenv("FORGEJO_TEAM", "acorn/bots")
+	t.Setenv("FORGEJO_ORG", "acorn")
+	var out, errOut strings.Builder
+	code := Run(t.Context(), []string{"--repo", "acorn/alpha", "--once", "--no-color"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "acorn/alpha") || !strings.Contains(out.String(), "#1") {
 		t.Fatalf("output:\n%s", out.String())
 	}
 }
