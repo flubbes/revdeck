@@ -478,6 +478,61 @@ func TestRefreshSelectionAndStaleRows(t *testing.T) {
 	}
 }
 
+func TestNewPullRequestSound(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	items := sampleBoard(t, now)
+	plays := 0
+	var callbackErr error
+	model := New(Options{
+		Scope: "acorn",
+		Color: false,
+		Now:   func() time.Time { return now },
+		OnNewPR: func() error {
+			plays++
+			return callbackErr
+		},
+	})
+	update := func(result board.Result) {
+		t.Helper()
+		updated, _ := model.Update(loadResultMsg{result: result})
+		model = updated.(Model)
+	}
+
+	update(board.Result{Items: items, FetchedAt: now})
+	update(board.Result{Items: items, FetchedAt: now.Add(time.Minute)})
+	if plays != 0 {
+		t.Fatalf("initial and unchanged refreshes played %d times", plays)
+	}
+
+	firstNew := board.Item{Repository: "acorn/new", Number: 1, Title: "feat: fresh"}
+	secondNew := board.Item{Repository: "acorn/new", Number: 2, Title: "feat: also fresh"}
+	update(board.Result{Items: append(append([]board.Item{}, items...), firstNew, secondNew), FetchedAt: now.Add(2 * time.Minute)})
+	if plays != 1 {
+		t.Fatalf("refresh with two new pull requests played %d times, want 1", plays)
+	}
+
+	update(board.Result{Items: append(append([]board.Item{}, items...), firstNew, secondNew), FetchedAt: now.Add(3 * time.Minute)})
+	if plays != 1 {
+		t.Fatalf("unchanged refresh after new pull requests played %d times", plays)
+	}
+
+	update(board.Result{
+		Items:     items,
+		Errors:    []board.RepoError{{Repository: items[0].Repository, Err: errors.New("502 Bad Gateway")}},
+		FetchedAt: now.Add(4 * time.Minute),
+	})
+	if plays != 1 {
+		t.Fatalf("partial failure with preserved rows played %d times", plays)
+	}
+
+	callbackErr = errors.New("no audio player found")
+	thirdNew := board.Item{Repository: "acorn/new", Number: 3, Title: "feat: another"}
+	update(board.Result{Items: append(append([]board.Item{}, items...), firstNew, thirdNew), FetchedAt: now.Add(5 * time.Minute)})
+	if plays != 2 || !strings.Contains(model.state.Message, "Ton fehlgeschlagen: no audio player found") {
+		t.Fatalf("sound error: plays=%d message=%q", plays, model.state.Message)
+	}
+}
+
 func TestCompactStats(t *testing.T) {
 	item := board.Item{Repository: "acorn/alpha", Number: 123, Title: "A long change", Commits: 37, Additions: 200, Deletions: 23}
 	view := RenderStatic(ViewState{Items: []board.Item{item}}, 40, false, time.Now())

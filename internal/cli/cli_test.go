@@ -604,7 +604,7 @@ func TestHelpAndVersion(t *testing.T) {
 	if code := Run(context.Background(), []string{"--help"}, &out, &errOut); code != 0 {
 		t.Fatalf("help code = %d", code)
 	}
-	if !strings.Contains(out.String(), "Usage:") || !strings.Contains(out.String(), "revdeck github") || !strings.Contains(out.String(), "--team") {
+	if !strings.Contains(out.String(), "Usage:") || !strings.Contains(out.String(), "revdeck github") || !strings.Contains(out.String(), "--team") || !strings.Contains(out.String(), "--no-sound") {
 		t.Fatalf("help output = %q", out.String())
 	}
 	for _, subcommand := range []string{"github", "gh", "forgejo", "fj"} {

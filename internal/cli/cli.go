@@ -22,6 +22,7 @@ import (
 	"github.com/flubbes/revdeck/internal/forgejo"
 	"github.com/flubbes/revdeck/internal/github"
 	"github.com/flubbes/revdeck/internal/provider"
+	"github.com/flubbes/revdeck/internal/sound"
 	"github.com/flubbes/revdeck/internal/tui"
 )
 
@@ -117,6 +118,7 @@ func runProvider(ctx context.Context, name string, args []string, out, errOut io
 	onceFlag := fs.Bool("once", false, "fetch once and print a plain snapshot")
 	jsonFlag := fs.Bool("json", false, "fetch once and print JSON")
 	noColorFlag := fs.Bool("no-color", false, "disable colors")
+	noSoundFlag := fs.Bool("no-sound", false, "disable sound for new pull requests")
 	versionFlag := fs.Bool("version", false, "print version")
 
 	if err := fs.Parse(args); err != nil {
@@ -207,6 +209,9 @@ func runProvider(ctx context.Context, name string, args []string, out, errOut io
 			}
 			return cmd.Run()
 		},
+	}
+	if !*noSoundFlag {
+		opts.OnNewPR = sound.Play
 	}
 	if err := tui.Run(ctx, opts); err != nil {
 		_, _ = fmt.Fprintf(errOut, "revdeck: %v\n", err)
@@ -521,6 +526,7 @@ View:
   --once             fetch once and print a plain snapshot
   --json             fetch once and print JSON
   --no-color         disable colors (also honors NO_COLOR and TERM=dumb)
+  --no-sound         disable the chime for new pull requests
   --version          print version
   -h, --help         show this help
 

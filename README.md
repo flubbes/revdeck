@@ -50,6 +50,7 @@ A provider subcommand is required.
 | `--once` | Fetch once and print a plain snapshot |
 | `--json` | Fetch once and print JSON |
 | `--no-color` | Disable ANSI colors (also `NO_COLOR` and `TERM=dumb`) |
+| `--no-sound` | Disable the new pull request chime |
 
 | Provider | URL | Token |
 | --- | --- | --- |
@@ -74,7 +75,7 @@ Only actual assignees count as assigned; requested reviewers do not. A pull requ
 
 Rows sort by the status order above, with drafts after all ready rows; ties use newest update, then repository, then pull request number.
 
-The live board refreshes every 60 seconds by default. Organization and team discovery refreshes every five minutes or on `r`. Failed refreshes keep previous rows marked `! stale` with the last successful fetch time.
+The live board refreshes every 60 seconds by default. A refresh that shows a new pull request plays a short chime. Organization and team discovery refreshes every five minutes or on `r`. Failed refreshes keep previous rows marked `! stale` with the last successful fetch time.
 
 ## Keys
 
