@@ -44,6 +44,25 @@ func writeJSON(t *testing.T, w http.ResponseWriter, payload any) {
 	}
 }
 
+func TestNewAllowsLoopbackHTTP(t *testing.T) {
+	for _, raw := range []string{
+		"http://127.0.0.1:3000",
+		"http://[::1]:3000",
+		"http://localhost:3000",
+		"http://LOCALHOST.:3000",
+		"http://dev.localhost:3000",
+	} {
+		if _, err := New(raw, "token", nil); err != nil {
+			t.Errorf("New(%q): %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"http://localhost.example.test", "http://notlocalhost"} {
+		if _, err := New(raw, "token", nil); err == nil {
+			t.Errorf("New(%q) succeeded, want error", raw)
+		}
+	}
+}
+
 func TestNewNormalizesURL(t *testing.T) {
 	client, err := New("https://example.test/", "token", nil)
 	if err != nil {

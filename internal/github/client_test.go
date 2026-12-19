@@ -60,6 +60,9 @@ func TestNewNormalizesURL(t *testing.T) {
 		{"https://ghe.example.test", "https://ghe.example.test/api/v3"},
 		{"https://ghe.example.test/api/v3/", "https://ghe.example.test/api/v3"},
 		{"http://127.0.0.1:8080", "http://127.0.0.1:8080/api/v3"},
+		{"http://[::1]:8080", "http://[::1]:8080/api/v3"},
+		{"http://localhost:3000", "http://localhost:3000/api/v3"},
+		{"http://dev.localhost:3000", "http://dev.localhost:3000/api/v3"},
 	}
 	for _, test := range tests {
 		client, err := New(test.input, "token", nil)
@@ -72,7 +75,8 @@ func TestNewNormalizesURL(t *testing.T) {
 	}
 	for _, invalid := range []string{
 		"", "ftp://example.test", "not a url", "https:///missing-host",
-		"http://example.test", "https://user:test-token@example.test",
+		"http://example.test", "http://localhost.example.test", "http://notlocalhost",
+		"https://user:test-token@example.test",
 		"https://example.test/?key=test-token", "https://example.test/#test-token",
 	} {
 		if _, err := New(invalid, "test-token", nil); err == nil || strings.Contains(err.Error(), "test-token") {

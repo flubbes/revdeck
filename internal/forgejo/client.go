@@ -73,7 +73,7 @@ func New(baseURL, token string, httpClient *http.Client) (*Client, error) {
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery {
 		return nil, errors.New("forgejo url must not contain credentials, query or fragment")
 	}
-	if parsed.Scheme == "http" && !net.ParseIP(parsed.Hostname()).IsLoopback() {
+	if parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
 		return nil, errors.New("forgejo url must use https outside loopback")
 	}
 	if parsed.Hostname() == "" {
@@ -89,6 +89,11 @@ func New(baseURL, token string, httpClient *http.Client) (*Client, error) {
 	transport := *httpClient
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{baseURL: base, token: token, http: &transport, counts: make(map[string]int)}, nil
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || net.ParseIP(host).IsLoopback()
 }
 
 // ListOrgRepositories returns every repository in an organization.
