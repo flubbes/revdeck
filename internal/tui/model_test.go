@@ -437,3 +437,19 @@ func TestEmptyStateRendering(t *testing.T) {
 func renderTestView(state ViewState, width, height int, color bool, now time.Time) string {
 	return renderView(state, width, height, color, now, computeTableLayout(state.Items, width, now))
 }
+
+func TestReviewDecisionLabels(t *testing.T) {
+	for _, tc := range []struct {
+		item board.Item
+		want string
+	}{
+		{board.Item{StaleApproval: true}, "↻ re-review"},
+		{board.Item{StaleApproval: true, ChangesRequested: true}, "✗ changes"},
+		{board.Item{ChangesRequested: true, Assignees: []string{"alice"}}, "⠋ changes"},
+		{board.Item{StaleApproval: true, Approved: true}, "✓ approved"},
+	} {
+		if label, _ := statusInfo(tc.item, 0); label != tc.want {
+			t.Errorf("%q, want %q", label, tc.want)
+		}
+	}
+}

@@ -236,7 +236,7 @@ func (c *Client) CommitCount(ctx context.Context, repo Repository, pull Pull) (i
 			return count, nil
 		}
 		var compare compareResponse
-		err := c.getJSON(ctx, path, nil, &compare)
+		_, err := c.getJSON(ctx, path, nil, &compare)
 		if err == nil {
 			c.compareMu.Lock()
 			if len(c.counts) >= 4096 {
@@ -319,24 +319,34 @@ func listPages[T any](ctx context.Context, c *Client, path string, query url.Val
 		q.Set("limit", strconv.Itoa(pageSize))
 		q.Set("page", strconv.Itoa(page))
 		var items []T
-		if err := c.getJSON(ctx, path, q, &items); err != nil {
+		headers, err := c.getJSON(ctx, path, q, &items)
+		if err != nil {
 			return nil, err
 		}
 		all = append(all, items...)
-		if len(items) < pageSize {
+		// Use pagination metadata without forwarding credentials to a Link URL.
+		total, _ := strconv.Atoi(headers.Get("X-Total-Count"))
+		links := strings.Join(headers.Values("Link"), ",")
+		if strings.Contains(links, `rel="next"`) || strings.Contains(links, "rel=next") || len(all) < total {
+			if len(items) == 0 {
+				return nil, fmt.Errorf("empty intermediate page for %s", path)
+			}
+			continue
+		}
+		if links != "" || total > 0 || len(items) < pageSize {
 			return all, nil
 		}
 	}
 }
 
-func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out any) error {
+func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out any) (http.Header, error) {
 	endpoint := c.baseURL + path
 	if len(query) > 0 {
 		endpoint += "?" + query.Encode()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "token "+c.token)
@@ -345,7 +355,7 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out
 	req.Header.Set("User-Agent", "revdeck")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -356,10 +366,10 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out
 		}
 		message = truncateMessage(message)
 		status := fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
-		return &HTTPError{Method: http.MethodGet, Path: path, StatusCode: resp.StatusCode, Status: status, Message: message}
+		return nil, &HTTPError{Method: http.MethodGet, Path: path, StatusCode: resp.StatusCode, Status: status, Message: message}
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode %s: %w", path, err)
+		return nil, fmt.Errorf("decode %s: %w", path, err)
 	}
-	return nil
+	return resp.Header, nil
 }

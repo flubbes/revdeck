@@ -71,6 +71,9 @@ The terminal labels include German text. Ready changes appear in this order.
 Only actual assignees trigger animation. Requesting a review does not change
 the queue. An approval counts when at least one reviewer approves and nobody
 has an outstanding change request. Comments do not override a decision.
+Revdeck excludes stale approvals. A stale approval without a current one shows
+`↻ re-review`. Outstanding change requests take precedence and show `✗ changes`.
+Assigned rows keep their spinner. JSON exposes `stale_approval` and `changes_requested`.
 Drafts follow ready changes. Ties use newest update, repository, then PR number.
 
 `LINES` sums additions and deletions. Wider terminals show people and age.
