@@ -27,6 +27,7 @@ type Options struct {
 	Context  context.Context
 	Load     func(context.Context, bool) board.Result
 	Open     func(string) error
+	OnNewPR  func() error
 	Now      func() time.Time
 }
 
@@ -39,6 +40,7 @@ type Model struct {
 	ctx            context.Context
 	load           func(context.Context, bool) board.Result
 	open           func(string) error
+	onNewPR        func() error
 	now            func() time.Time
 	reloadPending  bool
 	tickPending    bool
@@ -83,6 +85,7 @@ func New(opts Options) Model {
 		ctx:      ctx,
 		load:     opts.Load,
 		open:     opts.Open,
+		onNewPR:  opts.OnNewPR,
 		now:      now,
 	}
 }
@@ -228,6 +231,11 @@ func (m Model) handleKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) applyResult(result board.Result) {
+	hadBoard := !m.state.FetchedAt.IsZero()
+	previousKeys := make(map[string]bool, len(m.state.Items))
+	for _, old := range m.state.Items {
+		previousKeys[old.Key()] = true
+	}
 	previousIndex := selectedItemIndex(m.state.Items, m.state.SelectedKey)
 	if result.Scope != "" {
 		m.state.Scope = result.Scope
@@ -260,6 +268,15 @@ func (m *Model) applyResult(result board.Result) {
 		}
 	}
 	board.Sort(items)
+	newPR := false
+	if hadBoard {
+		for _, item := range items {
+			if !previousKeys[item.Key()] {
+				newPR = true
+				break
+			}
+		}
+	}
 	m.state.Stale = stale
 	m.state.Items = items
 	m.hasAssignments = m.hasInReview()
@@ -281,6 +298,11 @@ func (m *Model) applyResult(result board.Result) {
 		m.state.SelectedKey = items[min(max(0, previousIndex), len(items)-1)].Key()
 	}
 	m.ensureVisible()
+	if newPR && m.onNewPR != nil {
+		if err := m.onNewPR(); err != nil {
+			m.state.Message = "Ton fehlgeschlagen: " + cleanText(err.Error())
+		}
+	}
 }
 
 func (m *Model) ensureVisible() {
