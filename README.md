@@ -18,7 +18,7 @@ Update: `brew update && brew upgrade revdeck`
 
 <!-- x-release-please-start-version -->
 ```sh
-mise use -g go@latest go:github.com/flubbes/revdeck/cmd/revdeck@v0.2.0
+mise use -g go@latest go:github.com/flubbes/revdeck/cmd/revdeck@v0.3.0
 ```
 <!-- x-release-please-end -->
 

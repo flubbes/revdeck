@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/flubbes/revdeck/compare/v0.2.0...v0.3.0) (2026-12-19)
+
+
+### Features
+
+* **tui:** chime when a new pull request appears ([fb8bca0](https://github.com/flubbes/revdeck/commit/fb8bca0268df9cf5dbf5b6a419dcaa95a370374c))
+
 ## [0.2.0](https://github.com/flubbes/revdeck/compare/v0.1.0...v0.2.0) (2026-12-19)
 
 ### Features
