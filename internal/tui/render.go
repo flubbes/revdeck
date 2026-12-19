@@ -83,11 +83,11 @@ func statusInfo(item board.Item, frame int) (string, lipgloss.Style) {
 	case board.Approved:
 		return "✓ approved", styleGreen
 	case board.InReviewNew, board.InReviewReviewed:
-		return spinnerFrames[frame%len(spinnerFrames)] + " in Review", styleCyan
+		return spinnerFrames[frame%len(spinnerFrames)] + " in review", styleCyan
 	case board.Reviewed:
-		return "◐ reviewt", styleAmber
+		return "◐ reviewed", styleAmber
 	default:
-		return "● neu", styleCoral
+		return "● new", styleCoral
 	}
 }
 
@@ -133,7 +133,7 @@ func ageLabel(updatedAt, now time.Time) string {
 	}
 	switch {
 	case duration < time.Minute:
-		return "jetzt"
+		return "now"
 	case duration < time.Hour:
 		return fmt.Sprintf("%dm", int(duration.Minutes()))
 	case duration < 24*time.Hour:
@@ -206,14 +206,14 @@ func displayRepo(item board.Item, showOwner bool) string {
 func titleStyled(item board.Item, p palette) string {
 	var b strings.Builder
 	if item.Draft {
-		b.WriteString(p.render(styleAmber, "[Entwurf] "))
+		b.WriteString(p.render(styleAmber, "[draft] "))
 	}
 	if item.Mergeable != nil && !*item.Mergeable {
-		b.WriteString(p.render(styleRedBold, "[Konflikt] "))
+		b.WriteString(p.render(styleRedBold, "[conflict] "))
 	}
 	title := cleanText(item.Title)
 	if title == "" {
-		title = "(ohne Titel)"
+		title = "(no title)"
 	}
 	b.WriteString(title)
 	return b.String()
@@ -343,14 +343,14 @@ func renderTopBorder(state ViewState, p palette, width int) string {
 	inside := max(1, width-2)
 	baseLeft := "─ revdeck "
 	scopeShown := ""
-	info := strconv.Itoa(len(state.Items)) + " offen"
+	info := strconv.Itoa(len(state.Items)) + " open"
 	if state.Loading {
 		if !state.FetchedAt.IsZero() {
-			info += " · aktualisiert " + state.FetchedAt.Local().Format("15:04:05")
+			info += " · updated " + state.FetchedAt.Local().Format("15:04:05")
 		}
-		info += " · ↻ lädt …"
+		info += " · ↻ loading …"
 	} else if !state.FetchedAt.IsZero() {
-		info += " · aktualisiert " + state.FetchedAt.Local().Format("15:04:05")
+		info += " · updated " + state.FetchedAt.Local().Format("15:04:05")
 	}
 	maxInfo := inside - ansi.StringWidth(baseLeft) - 4
 	if maxInfo < 0 {
@@ -478,9 +478,13 @@ func renderErrorRow(errors []board.RepoError, p palette, width int) string {
 		return ""
 	}
 	first := errors[0]
-	text := fmt.Sprintf("⚠ %d Fehler · %s: %s", len(errors), cleanText(first.Repository), cleanText(first.Err.Error()))
+	noun := "errors"
+	if len(errors) == 1 {
+		noun = "error"
+	}
+	text := fmt.Sprintf("⚠ %d %s · %s: %s", len(errors), noun, cleanText(first.Repository), cleanText(first.Err.Error()))
 	if len(errors) > 1 {
-		text += fmt.Sprintf(" (+%d weitere)", len(errors)-1)
+		text += fmt.Sprintf(" (+%d more)", len(errors)-1)
 	}
 	return messageRow(text, styleAmber, p, width)
 }
@@ -517,7 +521,7 @@ func renderFooterLine(state ViewState, p palette, width int, selectedIndex int) 
 		if last := state.Stale[item.Repository]; !last.IsZero() {
 			return messageRow("! stale · "+last.Local().Format("15:04:05")+" · "+item.Repository, styleAmber, p, width)
 		}
-		raw := "Auswahl: " + cleanText(item.Repository) + " #" + strconv.Itoa(item.Number)
+		raw := "Selected: " + cleanText(item.Repository) + " #" + strconv.Itoa(item.Number)
 		if url := cleanText(item.URL); url != "" {
 			raw += " · " + url
 		}
@@ -532,10 +536,10 @@ func renderHelp(p palette) string {
 		text string
 		key  bool
 	}{
-		{"↑↓/jk", true}, {" wählen · ", false},
-		{"o", true}, {" öffnen · ", false},
-		{"r", true}, {" aktualisieren · ", false},
-		{"q", true}, {" beenden", false},
+		{"↑↓/jk", true}, {" select · ", false},
+		{"o", true}, {" open · ", false},
+		{"r", true}, {" refresh · ", false},
+		{"q", true}, {" quit", false},
 	}
 	var styled strings.Builder
 	for _, part := range parts {
@@ -583,12 +587,12 @@ func renderView(state ViewState, width, height int, color bool, now time.Time, l
 			renderedRows++
 		}
 	} else {
-		message := "Keine offenen Pull Requests."
+		message := "No open pull requests."
 		style := styleMuted
 		if state.Loading {
-			message = "Lade Pull Requests …"
+			message = "Loading pull requests …"
 		} else if len(state.Errors) > 0 {
-			message = "Keine Pull Requests geladen."
+			message = "No pull requests loaded."
 		}
 		lines = append(lines, messageRow(message, style, p, width))
 		renderedRows = 1
@@ -626,9 +630,9 @@ func RenderStatic(state ViewState, width int, color bool, now time.Time) string 
 		lines = append(lines, renderErrorRow(state.Errors, p, width))
 	}
 	if len(state.Items) == 0 {
-		message := "Keine offenen Pull Requests."
+		message := "No open pull requests."
 		if len(state.Errors) > 0 {
-			message = "Keine Pull Requests geladen."
+			message = "No pull requests loaded."
 		}
 		lines = append(lines, messageRow(message, styleMuted, p, width))
 	}

@@ -67,9 +67,9 @@ Tokens need read access to the selected repositories, pull requests, and reviews
 
 | Status | Meaning |
 | --- | --- |
-| `● neu` | Unassigned, no reviews |
-| `◐ reviewt` | Unassigned, reviewed |
-| `⠋ in Review` | Assigned, not approved (unreviewed first) |
+| `● new` | Unassigned, no reviews |
+| `◐ reviewed` | Unassigned, reviewed |
+| `⠋ in review` | Assigned, not approved (unreviewed first) |
 | `✓ approved` | Approved, unassigned |
 | `⠋ approved` | Approved, assigned |
 

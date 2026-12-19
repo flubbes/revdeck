@@ -177,7 +177,7 @@ func TestOnceOrgOutput(t *testing.T) {
 	if strings.Contains(text, "\x1b[") {
 		t.Fatalf("plain output contains ANSI escapes")
 	}
-	if !strings.Contains(text, "2 offen") || !strings.Contains(text, "acorn · 2 Repos") {
+	if !strings.Contains(text, "2 open") || !strings.Contains(text, "acorn · 2 Repos") {
 		t.Fatalf("header missing in:\n%s", text)
 	}
 	if strings.Contains(text, "2 Repositories") {
@@ -210,13 +210,13 @@ func TestOnceOrgOutput(t *testing.T) {
 		return nil
 	}
 	row1 := row("#1")
-	for _, want := range []string{"●", "neu", "+10", "−5", "15", "3", "@alice"} {
+	for _, want := range []string{"●", "new", "+10", "−5", "15", "3", "@alice"} {
 		if !row1[want] {
 			t.Errorf("row #1 misses %q: %v", want, row1)
 		}
 	}
 	row2 := row("#2")
-	for _, want := range []string{"⠋", "in", "Review", "+2", "−1", "3", "1", "→", "@bob"} {
+	for _, want := range []string{"⠋", "in", "review", "+2", "−1", "3", "1", "→", "@bob"} {
 		if !row2[want] {
 			t.Errorf("row #2 misses %q: %v", want, row2)
 		}
