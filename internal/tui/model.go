@@ -25,7 +25,7 @@ type Options struct {
 	Interval time.Duration
 	Color    bool
 	Context  context.Context
-	Load     func(context.Context) board.Result
+	Load     func(context.Context, bool) board.Result
 	Open     func(string) error
 	Now      func() time.Time
 }
@@ -37,7 +37,7 @@ type Model struct {
 	interval       time.Duration
 	color          bool
 	ctx            context.Context
-	load           func(context.Context) board.Result
+	load           func(context.Context, bool) board.Result
 	open           func(string) error
 	now            func() time.Time
 	reloadPending  bool
@@ -90,17 +90,17 @@ func New(opts Options) Model {
 // Init starts the initial load and refresh timer. The animation ticker starts
 // only while at least one pull request is assigned.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.refreshCmd(), m.refreshTimerCmd())
+	return tea.Batch(m.refreshCmd(false), m.refreshTimerCmd())
 }
 
-func (m Model) refreshCmd() tea.Cmd {
+func (m Model) refreshCmd(manual bool) tea.Cmd {
 	load := m.load
 	ctx := m.ctx
 	if load == nil {
 		return nil
 	}
 	return func() tea.Msg {
-		return loadResultMsg{result: load(ctx)}
+		return loadResultMsg{result: load(ctx, manual)}
 	}
 }
 
@@ -136,14 +136,14 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, timer
 		}
 		m.state.Loading = true
-		return m, tea.Batch(m.refreshCmd(), timer)
+		return m, tea.Batch(m.refreshCmd(false), timer)
 	case loadResultMsg:
 		m.applyResult(msg.result)
 		var cmds []tea.Cmd
 		if m.reloadPending {
 			m.reloadPending = false
 			m.state.Loading = true
-			cmds = append(cmds, m.refreshCmd())
+			cmds = append(cmds, m.refreshCmd(true))
 		}
 		if m.hasAssignments && !m.tickPending {
 			m.tickPending = true
@@ -206,7 +206,7 @@ func (m Model) handleKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.state.Message = ""
 		m.state.Loading = true
-		return m, m.refreshCmd()
+		return m, m.refreshCmd(true)
 	case "o", "enter":
 		index := selectedItemIndex(m.state.Items, m.state.SelectedKey)
 		if index < 0 || m.open == nil {
@@ -228,6 +228,15 @@ func (m Model) handleKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) applyResult(result board.Result) {
+	previousIndex := selectedItemIndex(m.state.Items, m.state.SelectedKey)
+	if result.Scope != "" {
+		m.state.Scope = result.Scope
+	}
+	if result.DiscoveryError != nil {
+		result.Errors = []board.RepoError{{Repository: m.state.Scope, Err: result.DiscoveryError}}
+		result.FetchedAt = m.state.FetchedAt
+	}
+	stale := map[string]time.Time{}
 	failed := map[string]bool{}
 	for _, repoErr := range result.Errors {
 		failed[repoErr.Repository] = true
@@ -240,12 +249,18 @@ func (m *Model) applyResult(result board.Result) {
 	// Keep the previous rows of a repository whose refresh failed, so a
 	// transient error never makes a pull request disappear or change status.
 	for _, old := range m.state.Items {
-		if failed[old.Repository] && !seen[old.Key()] {
+		if (result.DiscoveryError != nil || failed[old.Repository]) && !seen[old.Key()] {
+			last := m.state.Stale[old.Repository]
+			if last.IsZero() {
+				last = m.state.FetchedAt
+			}
+			stale[old.Repository] = last
 			items = append(items, old)
 			seen[old.Key()] = true
 		}
 	}
 	board.Sort(items)
+	m.state.Stale = stale
 	m.state.Items = items
 	m.hasAssignments = m.hasInReview()
 	m.layout = computeTableLayout(items, m.width, m.now())
@@ -263,7 +278,7 @@ func (m *Model) applyResult(result board.Result) {
 		return
 	}
 	if selectedItemIndex(items, m.state.SelectedKey) < 0 {
-		m.state.SelectedKey = items[0].Key()
+		m.state.SelectedKey = items[min(max(0, previousIndex), len(items)-1)].Key()
 	}
 	m.ensureVisible()
 }

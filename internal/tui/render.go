@@ -51,6 +51,7 @@ func (p palette) render(style lipgloss.Style, text string) string {
 
 // ViewState describes the visible board and current selection.
 type ViewState struct {
+	Stale       map[string]time.Time
 	Scope       string
 	Items       []board.Item
 	Errors      []board.RepoError
@@ -293,6 +294,14 @@ func computeTableLayout(items []board.Item, width int, now time.Time) tableLayou
 		layout.title = titleAvail - extra
 		return layout
 	}
+	if titleAvail < 10 {
+		titleAvail += layout.add + layout.del + 2
+		layout.add, layout.del = 0, 0
+		if titleAvail < 6 {
+			titleAvail += layout.status - 1
+			layout.status = 1
+		}
+	}
 	const minTitle = 20
 	if titleAvail < minTitle {
 		need := minTitle - titleAvail
@@ -395,11 +404,11 @@ func renderTableHeader(layout tableLayout, p palette, width int) string {
 		{"REPO", layout.repo, false},
 		{"PR", layout.pr, true},
 		{"TITLE", layout.title, false},
-		{"ADD", layout.add, true},
-		{"DEL", layout.del, true},
-		{"LINES", layout.lines, true},
-		{"COMMITS", layout.commits, true},
 	}
+	if layout.add > 0 {
+		columns = append(columns, column{"ADD", layout.add, true}, column{"DEL", layout.del, true})
+	}
+	columns = append(columns, column{"LINES", layout.lines, true}, column{"COMMITS", layout.commits, true})
 	if layout.showWho {
 		columns = append(columns, column{"WHO", layout.who, false})
 	}
@@ -419,7 +428,7 @@ func renderTableHeader(layout tableLayout, p palette, width int) string {
 	return wrapContent(strings.Join(styledCells, rowGap), width, false, p)
 }
 
-func renderTableRow(item board.Item, selected bool, layout tableLayout, p palette, now time.Time, width int, frame int) string {
+func renderTableRow(item board.Item, selected bool, layout tableLayout, p palette, now time.Time, width int, frame int, stale bool) string {
 	cells := make([]string, 0, 10)
 	cellPalette := p
 	if selected {
@@ -432,12 +441,20 @@ func renderTableRow(item board.Item, selected bool, layout tableLayout, p palett
 		cells = append(cells, cellPalette.render(style, padLeft(text, w)))
 	}
 	status, style := statusInfo(item, frame)
+	if stale {
+		status, style = "! stale", styleAmber
+	}
+	if layout.status == 1 {
+		status = strings.Fields(status)[0]
+	}
 	left(status, style, layout.status)
 	left(cleanText(displayRepo(item, layout.showOwner)), styleBold, layout.repo)
 	right(fmt.Sprintf("#%d", item.Number), styleMuted, layout.pr)
 	cells = append(cells, padStyled(titleStyled(item, cellPalette), layout.title))
-	right(fmt.Sprintf("+%d", item.Additions), styleAdd, layout.add)
-	right(fmt.Sprintf("−%d", item.Deletions), styleDel, layout.del)
+	if layout.add > 0 {
+		right(fmt.Sprintf("+%d", item.Additions), styleAdd, layout.add)
+		right(fmt.Sprintf("−%d", item.Deletions), styleDel, layout.del)
+	}
 	cells = append(cells, padLeft(strconv.Itoa(item.LinesChanged()), layout.lines), padLeft(strconv.Itoa(item.Commits), layout.commits))
 	if layout.showWho {
 		who, style := whoInfo(item)
@@ -497,6 +514,9 @@ func renderFooterLine(state ViewState, p palette, width int, selectedIndex int) 
 		styled = p.render(styleAmber, plain)
 	} else if selectedIndex >= 0 && selectedIndex < len(state.Items) {
 		item := state.Items[selectedIndex]
+		if last := state.Stale[item.Repository]; !last.IsZero() {
+			return messageRow("! stale · "+last.Local().Format("15:04:05")+" · "+item.Repository, styleAmber, p, width)
+		}
 		raw := "Auswahl: " + cleanText(item.Repository) + " #" + strconv.Itoa(item.Number)
 		if url := cleanText(item.URL); url != "" {
 			raw += " · " + url
@@ -559,7 +579,7 @@ func renderView(state ViewState, width, height int, color bool, now time.Time, l
 		end := min(len(state.Items), offset+listHeight)
 		for index := offset; index < end && renderedRows < listHeight; index++ {
 			item := state.Items[index]
-			lines = append(lines, renderTableRow(item, item.Key() == state.SelectedKey, layout, p, now, width, state.Spinner))
+			lines = append(lines, renderTableRow(item, item.Key() == state.SelectedKey, layout, p, now, width, state.Spinner, !state.Stale[item.Repository].IsZero()))
 			renderedRows++
 		}
 	} else {
@@ -613,7 +633,7 @@ func RenderStatic(state ViewState, width int, color bool, now time.Time) string 
 		lines = append(lines, messageRow(message, styleMuted, p, width))
 	}
 	for _, item := range state.Items {
-		lines = append(lines, renderTableRow(item, false, layout, p, now, width, state.Spinner))
+		lines = append(lines, renderTableRow(item, false, layout, p, now, width, state.Spinner, false))
 	}
 	lines = append(lines, renderBottomBorder(width, p))
 	return strings.Join(lines, "\n")
