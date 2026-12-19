@@ -2,8 +2,8 @@ class Revdeck < Formula
   desc "Read-only live board for open Forgejo pull requests"
   homepage "https://github.com/flubbes/revdeck"
   url "https://github.com/flubbes/revdeck.git",
-      tag:      "v0.1.0",
-      revision: "62c76c62797d9a7769a4305e84853df4fc5a900c"
+      tag:      "v0.2.0",
+      revision: "dddde143205baddc269e736e6dc62c881b13d856"
   head "https://github.com/flubbes/revdeck.git", branch: "main"
 
   depends_on "go" => :build
