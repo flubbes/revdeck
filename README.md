@@ -20,6 +20,16 @@ change, then press Enter to open it in your browser.
 ╰──────────────────────────────────────────────────────────────────────────╯
 ```
 
+## Install with Homebrew
+
+```sh
+brew tap flubbes/revdeck https://github.com/flubbes/revdeck
+brew trust flubbes/revdeck
+brew install revdeck
+```
+
+Update with `brew update && brew upgrade revdeck`.
+
 ## Quick start
 
 From a checkout, use the Go version in [go.mod](go.mod).
