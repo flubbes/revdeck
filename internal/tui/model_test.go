@@ -542,3 +542,21 @@ func TestCompactStats(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanTextStripsControlAndFormatCharacters(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"whitespace", "  title\nwith\ttabs\r", "title with tabs"},
+		{"ansi and del", "a\x1b[31mb\x7fc", "a[31mbc"},
+		{"c1 controls", "safe\u009b31mred\u0085next", "safe31mrednext"},
+		{"bidi format", "ok\u202eabc\u200e", "okabc"},
+	}
+	for _, test := range tests {
+		if got := cleanText(test.in); got != test.want {
+			t.Errorf("%s: cleanText(%q) = %q, want %q", test.name, test.in, got, test.want)
+		}
+	}
+}
