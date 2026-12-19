@@ -69,8 +69,8 @@ func TestNewNormalizesURL(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New(%q): %v", test.input, err)
 		}
-		if client.baseURL != test.want {
-			t.Errorf("New(%q) baseURL = %q, want %q", test.input, client.baseURL, test.want)
+		if client.api.BaseURL() != test.want {
+			t.Errorf("New(%q) baseURL = %q, want %q", test.input, client.api.BaseURL(), test.want)
 		}
 	}
 	for _, invalid := range []string{

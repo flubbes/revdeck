@@ -68,15 +68,15 @@ func TestNewNormalizesURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if client.baseURL != "https://example.test/api/v1" {
-		t.Fatalf("baseURL = %q", client.baseURL)
+	if client.api.BaseURL() != "https://example.test/api/v1" {
+		t.Fatalf("baseURL = %q", client.api.BaseURL())
 	}
 	client, err = New("https://example.test/api/v1/", "token", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if client.baseURL != "https://example.test/api/v1" {
-		t.Fatalf("baseURL = %q", client.baseURL)
+	if client.api.BaseURL() != "https://example.test/api/v1" {
+		t.Fatalf("baseURL = %q", client.api.BaseURL())
 	}
 	for _, invalid := range []string{"", "ftp://example.test", "not a url", "https:///missing-host"} {
 		if _, err := New(invalid, "token", nil); err == nil {
