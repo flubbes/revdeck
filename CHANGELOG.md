@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.2](https://github.com/flubbes/revdeck/compare/v0.3.1...v0.3.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **clients:** allow loopback localhost HTTP URLs ([d3d10fc](https://github.com/flubbes/revdeck/commit/d3d10fcd4aa3c554967b61bdde8d190161c38f28))
+* **tui:** strip control and format characters from output ([62b08ab](https://github.com/flubbes/revdeck/commit/62b08abb6e847aa2e132f99b69315f2725865b8a))
+
 ## [0.3.1](https://github.com/flubbes/revdeck/compare/v0.3.0...v0.3.1) (2026-12-19)
 
 
