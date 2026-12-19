@@ -30,6 +30,14 @@ brew install revdeck
 
 Update with `brew update && brew upgrade revdeck`.
 
+## Install with mise
+
+```sh
+mise use -g go@latest go:github.com/flubbes/revdeck/cmd/revdeck@v0.2.0
+```
+
+Update with `mise upgrade --global --bump`.
+
 ## Quick start
 
 From a checkout, use the Go version in [go.mod](go.mod).
