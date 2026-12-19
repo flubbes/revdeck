@@ -80,6 +80,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/golangci-lint-${version#v}-linux-amd64" >> "$GITHUB_PATH"
 
+      - name: Check CLI contract
+        run: go test -count=1 ./internal/cli -run '^TestCLIContract'
+
       - name: Check, test and build
         run: |
           go mod tidy -diff
