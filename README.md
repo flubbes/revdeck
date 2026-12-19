@@ -16,9 +16,11 @@ Update: `brew update && brew upgrade revdeck`
 
 ### mise
 
+<!-- x-release-please-start-version -->
 ```sh
 mise use -g go@latest go:github.com/flubbes/revdeck/cmd/revdeck@v0.2.0
 ```
+<!-- x-release-please-end -->
 
 Update: `mise upgrade --global --bump`
 
@@ -90,4 +92,4 @@ The live board refreshes every 60 seconds by default. A refresh that shows a new
 
 `--once` and `--json` do not require a terminal. In `--json`, per-repository failures are listed in `errors`; partial failures exit 0, total failure exits 1. Run `revdeck --help` for all options.
 
-See [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md).
+See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), and [Changelog](CHANGELOG.md).

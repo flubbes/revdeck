@@ -1,0 +1,31 @@
+# Changelog
+
+## [0.2.0](https://github.com/flubbes/revdeck/compare/v0.1.0...v0.2.0) (2026-12-19)
+
+### Features
+
+* **github:** add GitHub provider and CLI subcommands ([690e080](https://github.com/flubbes/revdeck/commit/690e0809081eff1e16d4f4ecf0694b42242f9d8f))
+* **homebrew:** add formula and install instructions ([dd94a34](https://github.com/flubbes/revdeck/commit/dd94a34da0ecbd575f8ce26bd62ee267d70df7bd))
+
+### Bug Fixes
+
+* **cli:** report module version from build info ([dddde14](https://github.com/flubbes/revdeck/commit/dddde143205baddc269e736e6dc62c881b13d856))
+
+## [0.1.0](https://github.com/flubbes/revdeck/releases/tag/v0.1.0) (2026-12-19)
+
+### Features
+
+* introduce the initial Revdeck review board ([6e81437](https://github.com/flubbes/revdeck/commit/6e8143740998d32b6f1b874ec543f15a5b00f4d9))
+
+### Bug Fixes
+
+* **board:** follow pagination and distinguish stale approvals and change requests ([876bc24](https://github.com/flubbes/revdeck/commit/876bc240f5ff2d451ab54e8955c052f61d095403))
+* **cli:** do not treat /dev/null as a terminal ([ebdd240](https://github.com/flubbes/revdeck/commit/ebdd240541f676fadbea128dd2ccd740e1bd545c))
+* **cli:** use terminal width for one-shot output ([3e49c6a](https://github.com/flubbes/revdeck/commit/3e49c6a69450caa0e8aa33bfabb5c6a7a09623bf))
+* **forgejo:** sanitize terminal controls in error messages ([5583e75](https://github.com/flubbes/revdeck/commit/5583e758c59a1755b8314527e9c42d318d34035a))
+* **security:** isolate Forgejo credentials and validate browser targets ([ef8efef](https://github.com/flubbes/revdeck/commit/ef8efef97d098f66d648f27ad9a4938c78ae1c57))
+* **tui:** refresh repository membership and preserve live board context ([195e7d8](https://github.com/flubbes/revdeck/commit/195e7d81a0834ea77b243305841ee9967f5a9557))
+
+### Performance Improvements
+
+* **board:** fetch pull requests concurrently per repository ([1d51a86](https://github.com/flubbes/revdeck/commit/1d51a8648c7e8ea61a067d2af14cdc721aeede6d))

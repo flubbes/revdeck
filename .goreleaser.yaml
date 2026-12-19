@@ -1,0 +1,38 @@
+version: 2
+
+project_name: revdeck
+
+builds:
+  - id: revdeck
+    main: ./cmd/revdeck
+    binary: revdeck
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/flubbes/revdeck/internal/cli.Version={{ .Version }}
+
+archives:
+  - id: revdeck
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - CHANGELOG.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true
+
+release:
+  disable: true
