@@ -1,0 +1,48 @@
+# Contributing to Revdeck
+
+## Propose a change
+
+1. For public contributions, fork Revdeck and create a feature branch in your
+   fork from the latest upstream `main`. Maintainers can use a branch in this
+   repository.
+2. Keep the Forgejo client GET-only and the board readable in monochrome.
+   Add tests for changed behavior and update the documentation where needed.
+3. Before pushing, review what you are sharing. Use invented data and reserved
+   example domains in fixtures, screenshots and reports. Secret scanners can
+   miss private hostnames and personal data. See [Security](SECURITY.md) if a
+   credential was exposed.
+4. Open a pull request from your branch to `flubbes/revdeck:main`. Describe the
+   problem and any edge cases worth reviewing. Maintainers rebase and merge
+   after review and successful checks.
+
+## Local checks
+
+Tests use synthetic HTTP servers. No Forgejo account or token is needed.
+
+```sh
+go mod tidy -diff
+go mod verify
+gofmt -l .
+go vet ./...
+golangci-lint run
+go test -race -count=1 ./...
+go build -trimpath ./...
+govulncheck -test ./...
+gitleaks git --redact --log-opts=HEAD .
+gitleaks dir --redact .
+```
+
+Formatting should produce no filenames. The Gitleaks commands scan history and the working tree.
+
+## Reviewing forks
+
+Review changes to workflows and scripts before approving a run.
+Use GitHub-hosted runners with a read-only token and no secrets. Never run
+unreviewed contributor code on a maintainer machine or a self-hosted runner.
+
+## Commit subjects
+
+Use [Conventional Commits](https://www.conventionalcommits.org/) for every
+commit in a pull request. Examples include `feat(board): show reviews`,
+`fix: preserve selection` and `refactor(api)!: change the response format`.
+See [commit-lint](.github/workflows/ci.yml) for the accepted types.

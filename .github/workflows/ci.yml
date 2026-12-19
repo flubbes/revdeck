@@ -1,0 +1,86 @@
+name: CI
+on:
+  pull_request:
+  schedule:
+    - cron: '17 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  commit-lint:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check Conventional Commit subjects
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([^)]+\))?!?: [^[:space:]].*$'
+          git rev-list "$BASE..$HEAD_SHA" | while read -r sha; do
+            subject=$(git show -s --format=%s "$sha")
+            if ! [[ "$subject" =~ $pattern ]]; then
+              echo "::error::Commit $sha needs a Conventional Commit subject, e.g. feat(board): show reviews"
+              exit 1
+            fi
+          done
+
+  secret-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    container:
+      image: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+      options: --security-opt no-new-privileges
+    env:
+      GITLEAKS_CONFIG_TOML: |
+        [extend]
+        useDefault = true
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Scan history and working tree for secrets
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git rev-parse --verify HEAD >/dev/null
+          test -r README.md
+          set -- --redact --ignore-gitleaks-allow --gitleaks-ignore-path /tmp
+          gitleaks git "$@" --log-opts=HEAD .
+          gitleaks dir "$@" .
+
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check, test and build
+        run: |
+          go mod tidy -diff
+          go mod verify
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
+          go test -race -count=1 ./...
+          go build -trimpath ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -test ./...
+          git diff --exit-code -- go.mod go.sum
