@@ -468,7 +468,7 @@ func TestRefreshSelectionAndStaleRows(t *testing.T) {
 		t.Fatal(m.state.SelectedKey)
 	}
 	m.applyResult(board.Result{Errors: []board.RepoError{{Repository: "a/b", Err: errors.New("offline")}}, FetchedAt: now.Add(time.Minute)})
-	m.applyResult(board.Result{DiscoveryError: errors.New("offline")})
+	m.applyResult(board.Result{Errors: []board.RepoError{{Repository: "a/b", Err: errors.New("offline")}}, FetchedAt: now.Add(2 * time.Minute)})
 	if !m.state.Stale["a/b"].Equal(now) || strings.Count(m.View().Content, "! stale") != 3 {
 		t.Fatal(m.View().Content)
 	}
@@ -498,7 +498,8 @@ func TestNewPullRequestSound(t *testing.T) {
 		model = updated.(Model)
 	}
 
-	update(board.Result{Items: items, FetchedAt: now})
+	// A repository without pull requests counts as loaded, so its first one rings.
+	update(board.Result{Items: items, Loaded: []string{"acorn/new"}, FetchedAt: now})
 	update(board.Result{Items: items, FetchedAt: now.Add(time.Minute)})
 	if plays != 0 {
 		t.Fatalf("initial and unchanged refreshes played %d times", plays)
@@ -530,6 +531,29 @@ func TestNewPullRequestSound(t *testing.T) {
 	update(board.Result{Items: append(append([]board.Item{}, items...), firstNew, thirdNew), FetchedAt: now.Add(5 * time.Minute)})
 	if plays != 2 || !strings.Contains(model.state.Message, "Sound failed: no audio player found") {
 		t.Fatalf("sound error: plays=%d message=%q", plays, model.state.Message)
+	}
+}
+
+func TestNoSoundForExistingPullRequestsOfRecoveredRepository(t *testing.T) {
+	plays := 0
+	m := New(Options{OnNewPR: func() error { plays++; return nil }})
+	first := board.Item{Repository: "a/b", Number: 1}
+	second := board.Item{Repository: "a/b", Number: 2}
+	m.applyResult(board.Result{Errors: []board.RepoError{{Repository: "a/b", Err: errors.New("offline")}}})
+	m.applyResult(board.Result{Items: []board.Item{first}, Loaded: []string{"a/b"}})
+	if plays != 0 {
+		t.Fatal("existing pull request rang after the repository recovered")
+	}
+	m.applyResult(board.Result{Items: []board.Item{first, second}, Loaded: []string{"a/b"}})
+	if plays != 1 {
+		t.Fatalf("new pull request rang %d times, want 1", plays)
+	}
+}
+
+func TestAssignedPullRequestIsInReviewEvenWhenReviewed(t *testing.T) {
+	item := board.Item{Assignees: []string{"alice"}, Reviewers: []string{"bob"}}
+	if label, _ := statusInfo(item, 0); !strings.HasSuffix(label, " in review") {
+		t.Fatalf("label = %q", label)
 	}
 }
 

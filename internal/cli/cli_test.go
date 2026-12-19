@@ -780,7 +780,7 @@ func TestInstanceBoundCredentials(t *testing.T) {
 
 func TestLiveRepositoryDiscovery(t *testing.T) {
 	now := time.Now()
-	requests := 0
+	requests, pullRequests := 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/orgs/acorn/repos":
@@ -794,6 +794,7 @@ func TestLiveRepositoryDiscovery(t *testing.T) {
 				_, _ = w.Write([]byte("[]"))
 			}
 		case "/api/v1/repos/acorn/new/pulls":
+			pullRequests++
 			_, _ = w.Write([]byte("[]"))
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
@@ -812,7 +813,7 @@ func TestLiveRepositoryDiscovery(t *testing.T) {
 		t.Fatal(got)
 	}
 	now = now.Add(6 * time.Minute)
-	if got := load(t.Context(), false); got.DiscoveryError == nil {
+	if got := load(t.Context(), false); len(got.Errors) != 1 || got.Errors[0].Repository != "discovery" || pullRequests != 3 || got.Scope != "acorn · 1 Repo" {
 		t.Fatal(got)
 	}
 	if got := load(t.Context(), true); got.Scope != "acorn · 0 Repos" {

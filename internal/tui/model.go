@@ -46,6 +46,8 @@ type Model struct {
 	tickPending    bool
 	hasAssignments bool
 	layout         tableLayout
+	// loaded holds every repository fetched successfully at least once.
+	loaded map[string]bool
 }
 
 type loadResultMsg struct {
@@ -87,6 +89,7 @@ func New(opts Options) Model {
 		open:     opts.Open,
 		onNewPR:  opts.OnNewPR,
 		now:      now,
+		loaded:   map[string]bool{},
 	}
 }
 
@@ -231,7 +234,6 @@ func (m Model) handleKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) applyResult(result board.Result) {
-	hadBoard := !m.state.FetchedAt.IsZero()
 	previousKeys := make(map[string]bool, len(m.state.Items))
 	for _, old := range m.state.Items {
 		previousKeys[old.Key()] = true
@@ -239,10 +241,6 @@ func (m *Model) applyResult(result board.Result) {
 	previousIndex := selectedItemIndex(m.state.Items, m.state.SelectedKey)
 	if result.Scope != "" {
 		m.state.Scope = result.Scope
-	}
-	if result.DiscoveryError != nil {
-		result.Errors = []board.RepoError{{Repository: m.state.Scope, Err: result.DiscoveryError}}
-		result.FetchedAt = m.state.FetchedAt
 	}
 	stale := map[string]time.Time{}
 	failed := map[string]bool{}
@@ -257,7 +255,7 @@ func (m *Model) applyResult(result board.Result) {
 	// Keep the previous rows of a repository whose refresh failed, so a
 	// transient error never makes a pull request disappear or change status.
 	for _, old := range m.state.Items {
-		if (result.DiscoveryError != nil || failed[old.Repository]) && !seen[old.Key()] {
+		if failed[old.Repository] && !seen[old.Key()] {
 			last := m.state.Stale[old.Repository]
 			if last.IsZero() {
 				last = m.state.FetchedAt
@@ -268,14 +266,12 @@ func (m *Model) applyResult(result board.Result) {
 		}
 	}
 	board.Sort(items)
-	newPR := false
-	if hadBoard {
-		for _, item := range items {
-			if !previousKeys[item.Key()] {
-				newPR = true
-				break
-			}
-		}
+	// The first successful load of a repository only shows what already exists.
+	newPR := slices.ContainsFunc(items, func(item board.Item) bool {
+		return m.loaded[item.Repository] && !previousKeys[item.Key()]
+	})
+	for _, repository := range result.Loaded {
+		m.loaded[repository] = true
 	}
 	m.state.Stale = stale
 	m.state.Items = items

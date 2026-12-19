@@ -266,20 +266,26 @@ func newClient(name, instance, token string) (provider.Client, error) {
 	}
 }
 
-// The TUI serializes refreshes. Keep the last known scope on discovery failure.
+// The TUI serializes refreshes. When discovery fails, the known repositories
+// keep refreshing and the next refresh tries discovery again.
 func liveLoader(loader board.Loader, sel selection, now func() time.Time) func(context.Context, bool) board.Result {
 	next := now().Add(5 * time.Minute)
 	return func(ctx context.Context, manual bool) board.Result {
+		var discoveryErr error
 		if (sel.teamSelected || sel.orgSelected) && (manual || !now().Before(next)) {
 			repos, _, err := resolveRepositories(ctx, loader.Client, sel)
 			if err != nil {
-				return board.Result{DiscoveryError: err}
+				discoveryErr = err
+			} else {
+				loader.Repos = repos
+				next = now().Add(5 * time.Minute)
 			}
-			loader.Repos = repos
-			next = now().Add(5 * time.Minute)
 		}
 		result := loader.Load(ctx)
 		result.Scope = buildScope(sel, loader.Repos)
+		if discoveryErr != nil {
+			result.Errors = append([]board.RepoError{{Repository: "discovery", Err: discoveryErr}}, result.Errors...)
+		}
 		return result
 	}
 }
