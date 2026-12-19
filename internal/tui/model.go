@@ -68,7 +68,7 @@ func New(opts Options) Model {
 	}
 	interval := opts.Interval
 	if interval <= 0 {
-		interval = 15 * time.Second
+		interval = 60 * time.Second
 	}
 	return Model{
 		state: ViewState{
