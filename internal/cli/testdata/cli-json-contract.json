@@ -1,0 +1,176 @@
+{
+  "scope": "acorn · 1 Repo",
+  "fetched_at": "2026-12-18T12:00:00Z",
+  "items": [
+    {
+      "stale_approval": false,
+      "changes_requested": false,
+      "repository": "acorn/alpha",
+      "number": 1,
+      "title": "new",
+      "url": "https://example.test/acorn/alpha/pulls/1",
+      "author": "alice",
+      "state": "new",
+      "assigned": false,
+      "reviewed": false,
+      "approved": false,
+      "draft": false,
+      "mergeable": true,
+      "additions": 1,
+      "deletions": 2,
+      "lines_changed": 3,
+      "changed_files": 3,
+      "commits": 4,
+      "assignees": [],
+      "reviewers": [],
+      "approvers": [],
+      "created_at": "2026-12-18T09:00:00Z",
+      "updated_at": "2026-12-18T10:00:00Z"
+    },
+    {
+      "stale_approval": true,
+      "changes_requested": false,
+      "repository": "acorn/alpha",
+      "number": 2,
+      "title": "reviewed",
+      "url": "https://example.test/acorn/alpha/pulls/2",
+      "author": "bob",
+      "state": "reviewed",
+      "assigned": false,
+      "reviewed": true,
+      "approved": false,
+      "draft": true,
+      "mergeable": false,
+      "additions": 5,
+      "deletions": 6,
+      "lines_changed": 11,
+      "changed_files": 7,
+      "commits": 8,
+      "assignees": [],
+      "reviewers": [
+        "carol"
+      ],
+      "approvers": [],
+      "created_at": "2026-12-18T09:00:00Z",
+      "updated_at": "2026-12-18T10:00:00Z"
+    },
+    {
+      "stale_approval": false,
+      "changes_requested": true,
+      "repository": "acorn/alpha",
+      "number": 3,
+      "title": "in_review_new",
+      "url": "https://example.test/acorn/alpha/pulls/3",
+      "author": "alice",
+      "state": "in_review_new",
+      "assigned": true,
+      "reviewed": false,
+      "approved": false,
+      "draft": false,
+      "additions": 9,
+      "deletions": 10,
+      "lines_changed": 19,
+      "changed_files": 11,
+      "commits": 12,
+      "assignees": [
+        "dave"
+      ],
+      "reviewers": [],
+      "approvers": [],
+      "created_at": "2026-12-18T09:00:00Z",
+      "updated_at": "2026-12-18T10:00:00Z"
+    },
+    {
+      "stale_approval": false,
+      "changes_requested": false,
+      "repository": "acorn/alpha",
+      "number": 4,
+      "title": "in_review_reviewed",
+      "url": "https://example.test/acorn/alpha/pulls/4",
+      "author": "bob",
+      "state": "in_review_reviewed",
+      "assigned": true,
+      "reviewed": true,
+      "approved": false,
+      "draft": false,
+      "additions": 13,
+      "deletions": 14,
+      "lines_changed": 27,
+      "changed_files": 15,
+      "commits": 16,
+      "assignees": [
+        "dave"
+      ],
+      "reviewers": [
+        "erin"
+      ],
+      "approvers": [],
+      "created_at": "2026-12-18T09:00:00Z",
+      "updated_at": "2026-12-18T10:00:00Z"
+    },
+    {
+      "stale_approval": false,
+      "changes_requested": false,
+      "repository": "acorn/alpha",
+      "number": 5,
+      "title": "approved",
+      "url": "https://example.test/acorn/alpha/pulls/5",
+      "author": "alice",
+      "state": "approved",
+      "assigned": false,
+      "reviewed": true,
+      "approved": true,
+      "draft": false,
+      "additions": 17,
+      "deletions": 18,
+      "lines_changed": 35,
+      "changed_files": 19,
+      "commits": 20,
+      "assignees": [],
+      "reviewers": [
+        "frank"
+      ],
+      "approvers": [
+        "frank"
+      ],
+      "created_at": "2026-12-18T09:00:00Z",
+      "updated_at": "2026-12-18T10:00:00Z"
+    },
+    {
+      "stale_approval": false,
+      "changes_requested": false,
+      "repository": "acorn/alpha",
+      "number": 6,
+      "title": "approved_in_review",
+      "url": "https://example.test/acorn/alpha/pulls/6",
+      "author": "bob",
+      "state": "approved_in_review",
+      "assigned": true,
+      "reviewed": true,
+      "approved": true,
+      "draft": false,
+      "additions": 21,
+      "deletions": 22,
+      "lines_changed": 43,
+      "changed_files": 23,
+      "commits": 24,
+      "assignees": [
+        "dave"
+      ],
+      "reviewers": [
+        "frank"
+      ],
+      "approvers": [
+        "frank"
+      ],
+      "created_at": "2026-12-18T09:00:00Z",
+      "updated_at": "2026-12-18T10:00:00Z"
+    }
+  ],
+  "errors": [
+    {
+      "repository": "acorn/beta",
+      "error": "502 Bad Gateway"
+    }
+  ]
+}
