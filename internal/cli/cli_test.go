@@ -311,6 +311,21 @@ func TestDevNullIsNotTerminal(t *testing.T) {
 	}
 }
 
+func TestStaticWidthFallsBackWithoutTerminalSize(t *testing.T) {
+	var out strings.Builder
+	if got := staticWidth(&out); got != 120 {
+		t.Fatalf("buffer width = %d, want 120", got)
+	}
+	file, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	defer func() { _ = file.Close() }()
+	if got := staticWidth(file); got != 120 {
+		t.Fatalf("file width = %d, want 120", got)
+	}
+}
+
 func TestRunsFromAnyDirectoryWithoutWritingFiles(t *testing.T) {
 	cleanEnv(t)
 	server := newFakeServer(t)

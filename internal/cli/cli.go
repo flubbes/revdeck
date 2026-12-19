@@ -130,7 +130,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 			Errors:    result.Errors,
 			FetchedAt: result.FetchedAt,
 		}
-		_, _ = fmt.Fprintln(out, tui.RenderStatic(state, 120, color, time.Now()))
+		_, _ = fmt.Fprintln(out, tui.RenderStatic(state, staticWidth(out), color, time.Now()))
 		return code
 	}
 
@@ -372,6 +372,16 @@ func splitList(value string) []string {
 
 func isTerminal(file *os.File) bool {
 	return term.IsTerminal(file.Fd())
+}
+
+func staticWidth(out io.Writer) int {
+	const defaultWidth = 120
+	if file, ok := out.(*os.File); ok && isTerminal(file) {
+		if width, _, err := term.GetSize(file.Fd()); err == nil && width > 0 {
+			return width
+		}
+	}
+	return defaultWidth
 }
 
 func colorAllowed(w io.Writer) bool {
