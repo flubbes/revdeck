@@ -421,6 +421,47 @@ func TestRedactDecodedErrorBeforeTruncation(t *testing.T) {
 	}
 }
 
+func TestErrorMessagesStripTerminalControls(t *testing.T) {
+	tests := []struct {
+		name        string
+		contentType string
+		body        string
+	}{
+		{
+			name:        "json",
+			contentType: "application/json",
+			body:        `{"message":"denied\nnext \u001b[31mred\u001b[0m\u009b2J"}`,
+		},
+		{
+			name:        "plain",
+			contentType: "text/plain",
+			body:        "denied\nnext \x1b[31mred\x1b[0m\u009b2J",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", test.contentType)
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(test.body))
+			})
+			_, err := client.ListOpenPulls(t.Context(), Repository{FullName: "acorn/meta"})
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			text := err.Error()
+			for _, bad := range []string{"\n", "\r", "\t", "\x1b", "\u009b"} {
+				if strings.Contains(text, bad) {
+					t.Fatalf("error contains control %q: %q", bad, text)
+				}
+			}
+			if !strings.Contains(text, "denied next") {
+				t.Fatalf("error lost message: %q", text)
+			}
+		})
+	}
+}
+
 func TestShortPageWithNextLink(t *testing.T) {
 	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("page") {

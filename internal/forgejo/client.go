@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
@@ -260,6 +261,16 @@ func (c *Client) CommitCount(ctx context.Context, repo Repository, pull Pull) (i
 	return len(commits), nil
 }
 
+func cleanMessage(message string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r) {
+			return ' '
+		}
+		return r
+	}, message)
+	return strings.Join(strings.Fields(cleaned), " ")
+}
+
 // errorMessage extracts a short human-readable message from an API error.
 // HTML error pages (for example a proxy or login 403) are not echoed; the
 // HTTP status line is enough and a full page would bury the CLI error.
@@ -269,9 +280,9 @@ func errorMessage(body []byte, contentType string) string {
 		Error   string `json:"error"`
 	}
 	if json.Unmarshal(body, &payload) == nil {
-		message := strings.TrimSpace(payload.Message)
+		message := cleanMessage(payload.Message)
 		if message == "" {
-			message = strings.TrimSpace(payload.Error)
+			message = cleanMessage(payload.Error)
 		}
 		if message != "" {
 			return message
@@ -285,7 +296,7 @@ func errorMessage(body []byte, contentType string) string {
 	if strings.Contains(contentType, "text/html") || strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
 		return ""
 	}
-	return strings.Join(strings.Fields(text), " ")
+	return cleanMessage(text)
 }
 
 func truncateMessage(message string) string {
