@@ -130,8 +130,8 @@ func TestClassifyReviews(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			reviewers, approvers, approved := classifyReviews(test.reviews)
-			reviewed := len(reviewers) > 0
+			item := NewItem(forgejo.Repository{}, forgejo.Pull{}, test.reviews, 0)
+			reviewers, approvers, approved, reviewed := item.Reviewers, item.Approvers, item.Approved, item.Reviewed()
 			if reviewed != test.wantReviewed || approved != test.wantApproved {
 				t.Fatalf("reviewed=%v approved=%v, want %v/%v", reviewed, approved, test.wantReviewed, test.wantApproved)
 			}
@@ -379,5 +379,18 @@ func TestLoaderEmptyRepos(t *testing.T) {
 	result := loader.Load(context.Background())
 	if len(result.Items) != 0 || len(result.Errors) != 0 || result.FetchedAt.IsZero() {
 		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestStaleApprovalSupersedesEarlierDecision(t *testing.T) {
+	reviews := []forgejo.Review{{User: forgejo.User{Login: "alice"}, State: "APPROVED"}, {User: forgejo.User{Login: "alice"}, State: "APPROVED", Stale: true}}
+	item := NewItem(forgejo.Repository{}, forgejo.Pull{}, reviews, 0)
+	if item.Approved || !item.StaleApproval || item.State() != Reviewed || len(item.Approvers) != 0 {
+		t.Fatalf("%+v", item)
+	}
+	reviews = append(reviews, forgejo.Review{User: forgejo.User{Login: "alice"}, State: "REQUEST_CHANGES"})
+	item = NewItem(forgejo.Repository{}, forgejo.Pull{}, reviews, 0)
+	if item.StaleApproval || !item.ChangesRequested {
+		t.Fatalf("%+v", item)
 	}
 }

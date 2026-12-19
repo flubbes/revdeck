@@ -63,6 +63,19 @@ type ViewState struct {
 }
 
 func statusInfo(item board.Item, frame int) (string, lipgloss.Style) {
+	if item.ChangesRequested || (item.StaleApproval && !item.Approved) {
+		icon := "↻"
+		if item.ChangesRequested {
+			icon = "✗"
+		}
+		if item.Assigned() {
+			icon = spinnerFrames[frame%len(spinnerFrames)]
+		}
+		if item.ChangesRequested {
+			return icon + " changes", styleRedBold
+		}
+		return icon + " re-review", styleAmber
+	}
 	switch item.State() {
 	case board.ApprovedInReview:
 		return spinnerFrames[frame%len(spinnerFrames)] + " approved", styleGreen

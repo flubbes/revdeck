@@ -420,3 +420,21 @@ func TestRedactDecodedErrorBeforeTruncation(t *testing.T) {
 		t.Fatal("expected redacted error")
 	}
 }
+
+func TestShortPageWithNextLink(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Set("Link", `<https://example.test/repos?page=2>; rel="next"`)
+			writeJSON(t, w, []Repository{{Name: "first"}})
+		case "2":
+			writeJSON(t, w, []Repository{{Name: "last"}})
+		default:
+			t.Errorf("unexpected page %s", r.URL)
+		}
+	})
+	repos, err := client.ListOrgRepositories(t.Context(), "acorn")
+	if err != nil || len(repos) != 2 || repos[1].Name != "last" {
+		t.Fatalf("repos=%v err=%v", repos, err)
+	}
+}

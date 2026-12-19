@@ -67,7 +67,9 @@ type Item struct {
 	Reviewers []string
 	Approvers []string
 
-	Approved bool
+	Approved         bool
+	StaleApproval    bool
+	ChangesRequested bool
 
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -87,28 +89,30 @@ func (i Item) LinesChanged() int {
 func NewItem(repo forgejo.Repository, pull forgejo.Pull, reviews []forgejo.Review, commits int) Item {
 	owner, name := splitRepoName(repo.Full())
 	assignees := collectAssignees(pull)
-	reviewers, approvers, approved := classifyReviews(reviews)
+	reviewers, approvers, stale, changes := classifyReviews(reviews)
 
 	return Item{
-		Repository:   repo.Full(),
-		Owner:        owner,
-		RepoName:     name,
-		Number:       pull.Number,
-		Title:        pull.Title,
-		URL:          pull.HTMLURL,
-		Author:       pull.User.Login,
-		Draft:        pull.Draft,
-		Mergeable:    pull.Mergeable,
-		Additions:    pull.Additions,
-		Deletions:    pull.Deletions,
-		ChangedFiles: pull.ChangedFiles,
-		Commits:      commits,
-		Assignees:    assignees,
-		Reviewers:    reviewers,
-		Approvers:    approvers,
-		Approved:     approved,
-		CreatedAt:    pull.CreatedAt,
-		UpdatedAt:    pull.UpdatedAt,
+		Repository:       repo.Full(),
+		Owner:            owner,
+		RepoName:         name,
+		Number:           pull.Number,
+		Title:            pull.Title,
+		URL:              pull.HTMLURL,
+		Author:           pull.User.Login,
+		Draft:            pull.Draft,
+		Mergeable:        pull.Mergeable,
+		Additions:        pull.Additions,
+		Deletions:        pull.Deletions,
+		ChangedFiles:     pull.ChangedFiles,
+		Commits:          commits,
+		Assignees:        assignees,
+		Reviewers:        reviewers,
+		Approvers:        approvers,
+		Approved:         len(approvers) > 0 && !changes,
+		StaleApproval:    stale,
+		ChangesRequested: changes,
+		CreatedAt:        pull.CreatedAt,
+		UpdatedAt:        pull.UpdatedAt,
 	}
 }
 
@@ -166,16 +170,16 @@ func collectAssignees(pull forgejo.Pull) []string {
 type reviewRecord struct {
 	state     string
 	dismissed bool
+	stale     bool
 	at        time.Time
 	hasTime   bool
 }
 
 // The latest decisive review per reviewer wins; comments mark a pull
 // request as reviewed but do not replace an approval or change request.
-func classifyReviews(reviews []forgejo.Review) (reviewers, approvers []string, approved bool) {
+func classifyReviews(reviews []forgejo.Review) (reviewers, approvers []string, stale, changesRequested bool) {
 	reviewerSet := map[string]bool{}
 	latest := map[string]reviewRecord{}
-	changesRequested := false
 
 	for _, review := range reviews {
 		state := strings.ToUpper(strings.TrimSpace(review.State))
@@ -190,7 +194,7 @@ func classifyReviews(reviews []forgejo.Review) (reviewers, approvers []string, a
 		reviewerSet[login] = true
 
 		at, hasTime := reviewTime(review)
-		record := reviewRecord{state: state, dismissed: review.Dismissed, at: at, hasTime: hasTime}
+		record := reviewRecord{state: state, dismissed: review.Dismissed, stale: review.Stale, at: at, hasTime: hasTime}
 		previous, ok := latest[login]
 		if ok && !isNewerReview(record, previous) {
 			continue
@@ -202,15 +206,18 @@ func classifyReviews(reviews []forgejo.Review) (reviewers, approvers []string, a
 	}
 
 	for login, record := range latest {
+		if record.dismissed {
+			continue
+		}
 		switch record.state {
 		case "APPROVED":
-			if !record.dismissed {
+			if record.stale {
+				stale = true
+			} else {
 				approvers = append(approvers, login)
 			}
 		case "REQUEST_CHANGES":
-			if !record.dismissed {
-				changesRequested = true
-			}
+			changesRequested = true
 		}
 	}
 	for login := range reviewerSet {
@@ -218,8 +225,7 @@ func classifyReviews(reviews []forgejo.Review) (reviewers, approvers []string, a
 	}
 	sort.Strings(reviewers)
 	sort.Strings(approvers)
-	approved = len(approvers) > 0 && !changesRequested
-	return reviewers, approvers, approved
+	return reviewers, approvers, stale, changesRequested
 }
 
 func reviewTime(review forgejo.Review) (time.Time, bool) {
