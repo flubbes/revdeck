@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/flubbes/revdeck/internal/forgejo"
+	"github.com/flubbes/revdeck/internal/provider"
 )
 
 // RepoError is a per-repository fetch failure. Other repositories still load.
@@ -30,8 +30,8 @@ type Result struct {
 
 // Loader fetches open pull requests for a fixed repository set.
 type Loader struct {
-	Client      *forgejo.Client
-	Repos       []forgejo.Repository
+	Client      provider.Client
+	Repos       []provider.Repository
 	Concurrency int
 	Now         func() time.Time
 }
@@ -105,7 +105,7 @@ dispatch:
 // repository's open pull requests.
 const pullConcurrency = 4
 
-func (l Loader) loadRepo(ctx context.Context, repo forgejo.Repository) ([]Item, error) {
+func (l Loader) loadRepo(ctx context.Context, repo provider.Repository) ([]Item, error) {
 	pulls, err := l.Client.ListOpenPulls(ctx, repo)
 	if err != nil {
 		return nil, err
@@ -128,7 +128,7 @@ func (l Loader) loadRepo(ctx context.Context, repo forgejo.Repository) ([]Item, 
 			defer wg.Done()
 			for index := range jobs {
 				pull := pulls[index]
-				reviews, err := l.Client.ListReviews(runCtx, repo, pull.Number)
+				details, err := l.Client.LoadPull(runCtx, repo, pull)
 				if err != nil {
 					errOnce.Do(func() {
 						firstErr = err
@@ -136,15 +136,7 @@ func (l Loader) loadRepo(ctx context.Context, repo forgejo.Repository) ([]Item, 
 					})
 					return
 				}
-				commits, err := l.Client.CommitCount(runCtx, repo, pull)
-				if err != nil {
-					errOnce.Do(func() {
-						firstErr = err
-						cancel()
-					})
-					return
-				}
-				items[index] = NewItem(repo, pull, reviews, commits)
+				items[index] = NewItem(repo, details.Pull, details.Reviews, details.Commits)
 			}
 		}()
 	}
