@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.3](https://github.com/flubbes/revdeck/compare/v0.3.2...v0.3.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **board:** do not count the author's own comments as a review ([90c003e](https://github.com/flubbes/revdeck/commit/90c003ee3bb561c6356b9cc59d810104d6a2bf45))
+* **discovery:** skip repositories that cannot have pull requests ([bb1d9c0](https://github.com/flubbes/revdeck/commit/bb1d9c02f769c42cd9d4fc1b592f413076d6b42d))
+* **github:** save API quota with conditional requests and name rate limits ([1a9568e](https://github.com/flubbes/revdeck/commit/1a9568e8a306ae6ec6da51e2bcadb5dfea57d09e))
+* **live:** keep refreshing when discovery fails and ring only for new pull requests ([9b20ea8](https://github.com/flubbes/revdeck/commit/9b20ea86262a62ad0202a8e09dcc11e2cd46fc9b))
+* **release:** ship third-party license notices with the binaries ([8f9001c](https://github.com/flubbes/revdeck/commit/8f9001c4b3d9d17ba2b4e7013d7d29b81dbd3cc3))
+
 ## [0.3.2](https://github.com/flubbes/revdeck/compare/v0.3.1...v0.3.2) (2026-12-19)
 
 
