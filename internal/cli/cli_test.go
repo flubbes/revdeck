@@ -628,6 +628,15 @@ func TestHelpAndVersion(t *testing.T) {
 	}
 }
 
+func TestBuildVersionOverride(t *testing.T) {
+	old := Version
+	t.Cleanup(func() { Version = old })
+	Version = "1.2.3"
+	if got := buildVersion(); got != "1.2.3" {
+		t.Fatalf("buildVersion = %q, want 1.2.3", got)
+	}
+}
+
 func TestUnexpectedArgument(t *testing.T) {
 	cleanEnv(t)
 	var out, errOut strings.Builder

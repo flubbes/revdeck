@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -26,6 +27,16 @@ import (
 
 // Version is the CLI version; release builds may override it.
 var Version = "development"
+
+func buildVersion() string {
+	if Version != "development" {
+		return Version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
+	return Version
+}
 
 type stringList []string
 
@@ -72,7 +83,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 		_, _ = fmt.Fprint(out, helpText)
 		return 0
 	case "version", "--version":
-		_, _ = fmt.Fprintf(out, "revdeck %s\n", Version)
+		_, _ = fmt.Fprintf(out, "revdeck %s\n", buildVersion())
 		return 0
 	}
 	var name string
@@ -120,7 +131,7 @@ func runProvider(ctx context.Context, name string, args []string, out, errOut io
 		return 2
 	}
 	if *versionFlag {
-		_, _ = fmt.Fprintf(out, "revdeck %s\n", Version)
+		_, _ = fmt.Fprintf(out, "revdeck %s\n", buildVersion())
 		return 0
 	}
 	if *intervalFlag <= 0 {
