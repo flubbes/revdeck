@@ -100,7 +100,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 		_, _ = fmt.Fprintf(errOut, "revdeck: %v\n", err)
 		return 1
 	}
-	if len(repos) == 0 {
+	if len(repos) == 0 && (*onceFlag || *jsonFlag) {
 		_, _ = fmt.Fprintln(errOut, "revdeck: no repositories selected")
 		return 1
 	}
@@ -141,7 +141,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 		Scope:    scope,
 		Interval: *intervalFlag,
 		Color:    color,
-		Load:     loader.Load,
+		Load:     liveLoader(loader, selection, time.Now),
 		Open: func(target string) error {
 			cmd, err := browserCommand(instance, target)
 			if err != nil {
@@ -155,6 +155,24 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// The TUI serializes refreshes. Keep the last known scope on discovery failure.
+func liveLoader(loader board.Loader, sel selection, now func() time.Time) func(context.Context, bool) board.Result {
+	next := now().Add(5 * time.Minute)
+	return func(ctx context.Context, manual bool) board.Result {
+		if (sel.teamSelected || sel.orgSelected) && (manual || !now().Before(next)) {
+			repos, _, err := resolveRepositories(ctx, loader.Client, sel)
+			if err != nil {
+				return board.Result{DiscoveryError: err}
+			}
+			loader.Repos = repos
+			next = now().Add(5 * time.Minute)
+		}
+		result := loader.Load(ctx)
+		result.Scope = buildScope(sel, loader.Repos)
+		return result
+	}
 }
 
 type selection struct {

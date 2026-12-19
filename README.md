@@ -80,8 +80,11 @@ Drafts follow ready changes. Ties use newest update, repository, then PR number.
 Colors are optional (`NO_COLOR` or `--no-color`). The board loads immediately
 and refreshes every 15 seconds. Each refresh fetches reviews again. Revdeck
 reuses commit counts in memory for the same repository, merge base and head.
-If one repository fails to refresh, the live
-board keeps its previous rows and shows the error. For automation, inspect
+Organization and team membership refresh every five minutes and on `r`.
+If a refresh fails, affected rows show `! stale` with the last successful fetch
+time in the selection footer. Narrow terminals hide ADD and DEL first.
+If the selected PR disappears, selection stays at the nearest row. The live
+board reports refresh errors. For automation, inspect
 the JSON `errors` array even on exit code zero because partial results are usable.
 
 | Keys | Action |
