@@ -110,7 +110,7 @@ func TestRenderViewSortsAndShowsIndicatorsAndStats(t *testing.T) {
 		t.Fatalf("plain render contains ANSI escapes")
 	}
 	header, headerLine := lineWith(t, rendered, "revdeck")
-	if header != 0 || !strings.Contains(headerLine, "acorn · 4 Repos") || !strings.Contains(headerLine, "5 offen") {
+	if header != 0 || !strings.Contains(headerLine, "acorn · 4 Repos") || !strings.Contains(headerLine, "5 open") {
 		t.Fatalf("header line = %q", headerLine)
 	}
 	_, tableHeader := lineWith(t, rendered, "STATUS")
@@ -128,19 +128,19 @@ func TestRenderViewSortsAndShowsIndicatorsAndStats(t *testing.T) {
 	if idxMeta >= idxDocs || idxDocs >= idxGitops || idxGitops >= idxCI || idxCI >= idxDraft {
 		t.Fatalf("unexpected order: meta=%d docs=%d gitops=%d ci=%d draft=%d\n%s", idxMeta, idxDocs, idxGitops, idxCI, idxDraft, ansi.Strip(rendered))
 	}
-	if !strings.HasPrefix(rowContent(metaLine), "● neu") {
+	if !strings.HasPrefix(rowContent(metaLine), "● new") {
 		t.Errorf("fresh indicator = %q", metaLine)
 	}
-	if !strings.HasPrefix(rowContent(docsLine), "◐ reviewt") {
+	if !strings.HasPrefix(rowContent(docsLine), "◐ reviewed") {
 		t.Errorf("reviewed indicator = %q", docsLine)
 	}
-	if !strings.HasPrefix(rowContent(gitopsLine), "⠋ in Review") {
+	if !strings.HasPrefix(rowContent(gitopsLine), "⠋ in review") {
 		t.Errorf("assigned indicator = %q", gitopsLine)
 	}
 	if !strings.HasPrefix(rowContent(ciLine), "✓ approved") {
 		t.Errorf("approved indicator = %q", ciLine)
 	}
-	if !strings.HasPrefix(rowContent(draftLine), "● neu") || !strings.Contains(draftLine, "[Entwurf]") {
+	if !strings.HasPrefix(rowContent(draftLine), "● new") || !strings.Contains(draftLine, "[draft]") {
 		t.Errorf("draft row = %q", draftLine)
 	}
 
@@ -148,7 +148,7 @@ func TestRenderViewSortsAndShowsIndicatorsAndStats(t *testing.T) {
 	requireRowFields(t, docsLine, "+10", "−0", "10", "2", "@robin", "2h")
 	requireRowFields(t, gitopsLine, "+120", "−30", "150", "4", "→", "@alice", "5m")
 	requireRowFields(t, ciLine, "+3", "−1", "4", "3", "✓", "@bob", "3h")
-	requireRowFields(t, draftLine, "+1", "−0", "[Entwurf]", "@acorn-bot", "1m")
+	requireRowFields(t, draftLine, "+1", "−0", "[draft]", "@acorn-bot", "1m")
 }
 
 func TestAnimationAdvancesSpinnerForAssignedRows(t *testing.T) {
@@ -158,7 +158,7 @@ func TestAnimationAdvancesSpinnerForAssignedRows(t *testing.T) {
 	updated, _ := model.Update(loadResultMsg{result: result})
 	model = updated.(Model)
 	_, before := lineWith(t, model.View().Content, "#44")
-	if !strings.HasPrefix(rowContent(before), "⠋ in Review") {
+	if !strings.HasPrefix(rowContent(before), "⠋ in review") {
 		t.Fatalf("initial assigned indicator = %q", before)
 	}
 	updated, cmd := model.Update(animTickMsg(now))
@@ -167,7 +167,7 @@ func TestAnimationAdvancesSpinnerForAssignedRows(t *testing.T) {
 		t.Fatalf("animation tick did not schedule the next frame")
 	}
 	_, after := lineWith(t, model.View().Content, "#44")
-	if !strings.HasPrefix(rowContent(after), "⠙ in Review") {
+	if !strings.HasPrefix(rowContent(after), "⠙ in review") {
 		t.Fatalf("ticked assigned indicator = %q", after)
 	}
 }
@@ -256,7 +256,7 @@ func TestOpenSelectedAndErrorMessage(t *testing.T) {
 	model = updated.(Model)
 	updated, _ = model.Update(cmd())
 	model = updated.(Model)
-	if !strings.Contains(model.state.Message, "Öffnen fehlgeschlagen") {
+	if !strings.Contains(model.state.Message, "Open failed") {
 		t.Fatalf("message = %q", model.state.Message)
 	}
 }
@@ -308,7 +308,7 @@ func TestRefreshAndPartialFailureKeepsItems(t *testing.T) {
 	if !found {
 		t.Fatalf("item from failed repo disappeared: %#v", model.state.Items)
 	}
-	if len(model.state.Errors) != 1 || !strings.Contains(model.View().Content, "Fehler") {
+	if len(model.state.Errors) != 1 || !strings.Contains(model.View().Content, "1 error") {
 		t.Fatalf("error not shown: %#v", model.state.Errors)
 	}
 }
@@ -327,13 +327,13 @@ func TestNarrowLayoutAndMonochromeSelection(t *testing.T) {
 		t.Fatalf("plain render contains ANSI escapes")
 	}
 	_, selectedLine := lineWith(t, rendered, "#137")
-	if !strings.HasPrefix(selectedLine, "▌ ") || !strings.HasPrefix(rowContent(selectedLine), "● neu") {
+	if !strings.HasPrefix(selectedLine, "▌ ") || !strings.HasPrefix(rowContent(selectedLine), "● new") {
 		t.Fatalf("monochrome selected row = %q", selectedLine)
 	}
 	if _, tableHeader := lineWith(t, rendered, "STATUS"); strings.Contains(tableHeader, "WHO") || strings.Contains(tableHeader, "AGE") {
 		t.Fatalf("narrow table header should hide WHO/AGE: %q", tableHeader)
 	}
-	if !strings.Contains(rendered, "Auswahl:") || !strings.Contains(rendered, "https://example.test/acorn/repo/pulls/") {
+	if !strings.Contains(rendered, "Selected:") || !strings.Contains(rendered, "https://example.test/acorn/repo/pulls/") {
 		t.Fatalf("selection info missing:\n%s", rendered)
 	}
 	// Every row keeps its status indicator at the start of its content.
@@ -381,10 +381,10 @@ func TestRenderStaticOmitsInteractiveChrome(t *testing.T) {
 		FetchedAt: now,
 	}
 	rendered := RenderStatic(state, 120, false, now)
-	if strings.Contains(rendered, "q beenden") || strings.Contains(rendered, "Auswahl:") {
+	if strings.Contains(rendered, "q quit") || strings.Contains(rendered, "Selected:") {
 		t.Fatalf("static render contains interactive chrome:\n%s", rendered)
 	}
-	for _, want := range []string{"revdeck", "STATUS", "LINES", "COMMITS", "#137", "+22", "−1", "→ @alice", "#44", "[Entwurf]"} {
+	for _, want := range []string{"revdeck", "STATUS", "LINES", "COMMITS", "#137", "+22", "−1", "→ @alice", "#44", "[draft]"} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("static render misses %q:\n%s", want, rendered)
 		}
@@ -428,11 +428,11 @@ func TestAllLinesMatchTerminalWidth(t *testing.T) {
 func TestEmptyStateRendering(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	rendered := renderTestView(ViewState{Scope: "acorn", Loading: true, FetchedAt: now}, 100, 24, false, now)
-	if !strings.Contains(rendered, "Lade Pull Requests") {
+	if !strings.Contains(rendered, "Loading pull requests") {
 		t.Fatalf("loading state missing:\n%s", rendered)
 	}
 	rendered = renderTestView(ViewState{Scope: "acorn", FetchedAt: now}, 100, 24, false, now)
-	if !strings.Contains(rendered, "Keine offenen Pull Requests.") {
+	if !strings.Contains(rendered, "No open pull requests.") {
 		t.Fatalf("empty state missing:\n%s", rendered)
 	}
 }
@@ -528,7 +528,7 @@ func TestNewPullRequestSound(t *testing.T) {
 	callbackErr = errors.New("no audio player found")
 	thirdNew := board.Item{Repository: "acorn/new", Number: 3, Title: "feat: another"}
 	update(board.Result{Items: append(append([]board.Item{}, items...), firstNew, thirdNew), FetchedAt: now.Add(5 * time.Minute)})
-	if plays != 2 || !strings.Contains(model.state.Message, "Ton fehlgeschlagen: no audio player found") {
+	if plays != 2 || !strings.Contains(model.state.Message, "Sound failed: no audio player found") {
 		t.Fatalf("sound error: plays=%d message=%q", plays, model.state.Message)
 	}
 }

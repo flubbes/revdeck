@@ -155,7 +155,7 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	case openResultMsg:
 		if msg.err != nil {
-			m.state.Message = "Öffnen fehlgeschlagen: " + cleanText(msg.err.Error())
+			m.state.Message = "Open failed: " + cleanText(msg.err.Error())
 		} else {
 			m.state.Message = ""
 		}
@@ -217,7 +217,7 @@ func (m Model) handleKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		url := m.state.Items[index].URL
 		if url == "" {
-			m.state.Message = "Pull Request hat keine URL."
+			m.state.Message = "Pull request has no URL."
 			return m, nil
 		}
 		open := m.open
@@ -300,7 +300,7 @@ func (m *Model) applyResult(result board.Result) {
 	m.ensureVisible()
 	if newPR && m.onNewPR != nil {
 		if err := m.onNewPR(); err != nil {
-			m.state.Message = "Ton fehlgeschlagen: " + cleanText(err.Error())
+			m.state.Message = "Sound failed: " + cleanText(err.Error())
 		}
 	}
 }

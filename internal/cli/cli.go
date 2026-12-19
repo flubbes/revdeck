@@ -550,5 +550,5 @@ Indicators and sort order (highest priority first):
   ◐  open, unassigned, not approved, already reviewed
   ⠋  assigned, not approved (animated)
   ✓  approved, unassigned
-  Drafts sort after ready pull requests; conflicts are marked ⚠ Konflikt.
+  Drafts sort after ready pull requests; conflicts are marked [conflict].
 `
