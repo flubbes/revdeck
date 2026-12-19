@@ -54,5 +54,8 @@ Conventional Commits. Release Please opens or updates a release pull request
 with the next version, `CHANGELOG.md`, and the Homebrew formula tag. Merging it
 creates the version tag and a draft GitHub release; the release workflow builds
 macOS and Linux binaries, attaches them with checksums, and publishes the
-release. Maintainers configure the `RELEASE_PLEASE_TOKEN` secret so CI runs on
-release pull requests.
+release. Maintainers configure the `RELEASE_PLEASE_TOKEN` secret with a
+fine-grained token (Contents, Issues and Pull requests read/write; Metadata
+read) so CI runs on release pull requests, and renew it before expiry.
+Maintainers apply branch protection from `.github/main-protection.json` after
+the repository is public.

@@ -1,4 +1,4 @@
-// Command revdeck shows a live view of open Forgejo pull requests.
+// Command revdeck shows a live view of open Forgejo and GitHub pull requests.
 package main
 
 import (

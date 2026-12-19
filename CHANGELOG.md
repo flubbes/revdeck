@@ -25,7 +25,7 @@
 
 * **cli:** report module version from build info ([dddde14](https://github.com/flubbes/revdeck/commit/dddde143205baddc269e736e6dc62c881b13d856))
 
-## [0.1.0](https://github.com/flubbes/revdeck/releases/tag/v0.1.0) (2026-12-19)
+## [0.1.0](https://github.com/flubbes/revdeck/tree/v0.1.0) (2026-12-19)
 
 ### Features
 
