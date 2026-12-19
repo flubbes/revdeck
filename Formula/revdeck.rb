@@ -3,6 +3,7 @@ class Revdeck < Formula
   homepage "https://github.com/flubbes/revdeck"
   url "https://github.com/flubbes/revdeck.git",
       tag: "v0.3.1" # x-release-please-version
+  license "MIT"
   head "https://github.com/flubbes/revdeck.git", branch: "main"
 
   depends_on "go" => :build

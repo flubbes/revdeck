@@ -93,3 +93,7 @@ The live board refreshes every 60 seconds by default. A refresh that shows a new
 `--once` and `--json` do not require a terminal. In `--json`, per-repository failures are listed in `errors`; partial failures exit 0, total failure exits 1. Run `revdeck --help` for all options.
 
 See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), and [Changelog](CHANGELOG.md).
+
+## License
+
+[MIT](LICENSE)
