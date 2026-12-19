@@ -1,0 +1,354 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+)
+
+func cleanEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"FORGEJO_URL", "FORGEJO_TOKEN", "FORGEJO_ORG", "FORGEJO_TEAM", "FORGEJO_REPOS"} {
+		t.Setenv(key, "")
+	}
+}
+
+type fakeForgejo struct {
+	t *testing.T
+}
+
+func (f fakeForgejo) write(w http.ResponseWriter, payload any) {
+	f.t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		f.t.Errorf("encode response: %v", err)
+	}
+}
+
+func (f fakeForgejo) handler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			f.t.Errorf("read-only violation: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "read-only", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Header.Get("Authorization") != "token test-token" {
+			f.t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		switch r.URL.Path {
+		case "/api/v1/orgs/acorn/repos":
+			f.write(w, []map[string]any{
+				{"id": 1, "name": "alpha", "full_name": "acorn/alpha", "owner": map[string]any{"login": "acorn"}},
+				{"id": 2, "name": "beta", "full_name": "acorn/beta", "owner": map[string]any{"login": "acorn"}},
+				{"id": 3, "name": "archived", "full_name": "acorn/archived", "owner": map[string]any{"login": "acorn"}, "archived": true},
+			})
+		case "/api/v1/orgs/acorn/teams":
+			f.write(w, []map[string]any{{"id": 7, "name": "Owners"}, {"id": 9, "name": "bots"}})
+		case "/api/v1/teams/9/repos":
+			f.write(w, []map[string]any{
+				{"id": 1, "name": "alpha", "full_name": "acorn/alpha"},
+				{"id": 2, "name": "beta", "full_name": "acorn/beta"},
+			})
+		case "/api/v1/repos/acorn/alpha/pulls":
+			if r.URL.Query().Get("state") != "open" {
+				f.t.Errorf("state query = %q", r.URL.Query().Get("state"))
+			}
+			f.write(w, []map[string]any{
+				{
+					"number": 1, "title": "feat: first", "state": "open",
+					"html_url":  "https://example.test/acorn/alpha/pulls/1",
+					"user":      map[string]any{"login": "alice"},
+					"additions": 10, "deletions": 5, "changed_files": 2,
+					"created_at": "2026-12-18T09:00:00Z", "updated_at": "2026-12-18T10:00:00Z",
+					"merge_base": "base1", "head": map[string]any{"sha": "head1"},
+				},
+				{
+					"number": 2, "title": "feat: assigned", "state": "open",
+					"html_url":            "https://example.test/acorn/alpha/pulls/2",
+					"user":                map[string]any{"login": "alice"},
+					"assignees":           []map[string]any{{"login": "bob"}},
+					"requested_reviewers": []map[string]any{{"login": "carol"}},
+					"additions":           2, "deletions": 1, "changed_files": 1,
+					"created_at": "2026-12-18T09:30:00Z", "updated_at": "2026-12-18T11:00:00Z",
+					"merge_base": "base2", "head": map[string]any{"sha": "head2"},
+				},
+				{"number": 3, "title": "closed", "state": "closed"},
+			})
+		case "/api/v1/repos/acorn/beta/pulls":
+			f.write(w, []map[string]any{})
+		case "/api/v1/repos/acorn/archived/pulls":
+			f.t.Errorf("archived repository was queried")
+			http.NotFound(w, r)
+		case "/api/v1/repos/acorn/alpha/pulls/1/reviews", "/api/v1/repos/acorn/alpha/pulls/2/reviews":
+			f.write(w, []map[string]any{})
+		case "/api/v1/repos/acorn/alpha/compare/base1...head1":
+			f.write(w, map[string]any{"total_commits": 3})
+		case "/api/v1/repos/acorn/alpha/compare/base2...head2":
+			f.write(w, map[string]any{"total_commits": 1})
+		default:
+			f.t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}
+}
+
+func newFakeServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(fakeForgejo{t: t}.handler())
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestOnceOrgOutput(t *testing.T) {
+	cleanEnv(t)
+	server := newFakeServer(t)
+	var out, errOut strings.Builder
+	code := Run(context.Background(), []string{
+		"--url", server.URL, "--token", "test-token", "--org", "acorn", "--once", "--no-color",
+	}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
+	}
+	text := out.String()
+	if strings.Contains(text, "\x1b[") {
+		t.Fatalf("plain output contains ANSI escapes")
+	}
+	if !strings.Contains(text, "2 offen") || !strings.Contains(text, "acorn · 2 Repos") {
+		t.Fatalf("header missing in:\n%s", text)
+	}
+	if strings.Contains(text, "2 Repositories") {
+		t.Fatalf("scope duplicated count:\n%s", text)
+	}
+	if strings.Contains(text, "archived") {
+		t.Fatalf("archived repository leaked into output:\n%s", text)
+	}
+	firstIndex := strings.Index(text, "#1")
+	assignedIndex := strings.Index(text, "#2")
+	if firstIndex < 0 || assignedIndex < 0 || firstIndex > assignedIndex {
+		t.Fatalf("sort order wrong:\n%s", text)
+	}
+	for _, column := range []string{"STATUS", "REPO", "PR", "TITLE", "ADD", "DEL", "LINES", "COMMITS"} {
+		if !strings.Contains(text, column) {
+			t.Errorf("header misses %q:\n%s", column, text)
+		}
+	}
+	row := func(needle string) map[string]bool {
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, needle) && !strings.Contains(line, "revdeck") {
+				fields := map[string]bool{}
+				for _, field := range strings.Fields(line) {
+					fields[field] = true
+				}
+				return fields
+			}
+		}
+		t.Fatalf("no row contains %q:\n%s", needle, text)
+		return nil
+	}
+	row1 := row("#1")
+	for _, want := range []string{"●", "neu", "+10", "−5", "15", "3", "@alice"} {
+		if !row1[want] {
+			t.Errorf("row #1 misses %q: %v", want, row1)
+		}
+	}
+	row2 := row("#2")
+	for _, want := range []string{"⠋", "in", "Review", "+2", "−1", "3", "1", "→", "@bob"} {
+		if !row2[want] {
+			t.Errorf("row #2 misses %q: %v", want, row2)
+		}
+	}
+	if row2["@carol"] || strings.Contains(text, "@carol") {
+		t.Errorf("requested reviewer was treated as assignee:\n%s", text)
+	}
+}
+
+func TestJSONOutput(t *testing.T) {
+	cleanEnv(t)
+	server := newFakeServer(t)
+	var out, errOut strings.Builder
+	code := Run(context.Background(), []string{
+		"--url", server.URL, "--token", "test-token", "--repo", "acorn/alpha", "--json",
+	}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "test-token") {
+		t.Fatalf("token leaked into output")
+	}
+	var payload jsonOutput
+	if err := json.Unmarshal([]byte(out.String()), &payload); err != nil {
+		t.Fatalf("decode JSON: %v\n%s", err, out.String())
+	}
+	if payload.Scope != "acorn/alpha" || len(payload.Items) != 2 || len(payload.Errors) != 0 {
+		t.Fatalf("payload = %+v", payload)
+	}
+	first := payload.Items[0]
+	if first.Number != 1 || first.State != "new" || first.Additions != 10 || first.Deletions != 5 || first.LinesChanged != 15 || first.Commits != 3 {
+		t.Errorf("first item = %+v", first)
+	}
+	second := payload.Items[1]
+	if second.Number != 2 || second.State != "in_review_new" || !second.Assigned || second.LinesChanged != 3 || second.Commits != 1 {
+		t.Errorf("second item = %+v", second)
+	}
+	if strings.Join(second.Assignees, ",") != "bob" {
+		t.Errorf("assignees = %v (requested reviewer must not count)", second.Assignees)
+	}
+}
+
+func TestTeamSelection(t *testing.T) {
+	cleanEnv(t)
+	server := newFakeServer(t)
+	var out, errOut strings.Builder
+	code := Run(context.Background(), []string{
+		"--url", server.URL, "--token", "test-token", "--org", "acorn", "--team", "bots", "--once", "--no-color",
+	}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
+	}
+	text := out.String()
+	if !strings.Contains(text, "acorn/bots · 2 Repos") || !strings.Contains(text, "#1") || !strings.Contains(text, "#2") {
+		t.Fatalf("team output:\n%s", text)
+	}
+}
+
+func TestTeamWithOrgPrefix(t *testing.T) {
+	cleanEnv(t)
+	server := newFakeServer(t)
+	var out, errOut strings.Builder
+	code := Run(context.Background(), []string{
+		"--url", server.URL, "--token", "test-token", "--team", "acorn/bots", "--once", "--no-color",
+	}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "acorn/bots · 2 Repos") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+func TestMissingToken(t *testing.T) {
+	cleanEnv(t)
+	var out, errOut strings.Builder
+	code := Run(context.Background(), []string{"--once", "--url", "https://example.test"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1", code)
+	}
+	if !strings.Contains(errOut.String(), "FORGEJO_TOKEN") {
+		t.Fatalf("stderr = %q", errOut.String())
+	}
+}
+
+func TestUnknownTeam(t *testing.T) {
+	cleanEnv(t)
+	server := newFakeServer(t)
+	var out, errOut strings.Builder
+	code := Run(context.Background(), []string{
+		"--url", server.URL, "--token", "test-token", "--team", "acorn/missing", "--once",
+	}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1", code)
+	}
+	if !strings.Contains(errOut.String(), "not found") {
+		t.Fatalf("stderr = %q", errOut.String())
+	}
+}
+
+func TestHelpAndVersion(t *testing.T) {
+	cleanEnv(t)
+	var out, errOut strings.Builder
+	if code := Run(context.Background(), []string{"--help"}, &out, &errOut); code != 0 {
+		t.Fatalf("help code = %d", code)
+	}
+	if !strings.Contains(out.String(), "Usage:") || !strings.Contains(out.String(), "--team") {
+		t.Fatalf("help output = %q", out.String())
+	}
+	out.Reset()
+	if code := Run(context.Background(), []string{"--version"}, &out, &errOut); code != 0 {
+		t.Fatalf("version code = %d", code)
+	}
+	if !strings.Contains(out.String(), "revdeck "+Version) {
+		t.Fatalf("version output = %q", out.String())
+	}
+}
+
+func TestUnexpectedArgument(t *testing.T) {
+	cleanEnv(t)
+	var out, errOut strings.Builder
+	if code := Run(context.Background(), []string{"extra"}, &out, &errOut); code != 2 {
+		t.Fatalf("code = %d, want 2", code)
+	}
+}
+
+func TestUsageDoesNotLeakEnvironmentToken(t *testing.T) {
+	cleanEnv(t)
+	const secret = "do-not-print-this-token"
+	t.Setenv("FORGEJO_TOKEN", secret)
+	for _, args := range [][]string{{"--help"}, {"--unknown-flag"}} {
+		var out, errOut strings.Builder
+		_ = Run(context.Background(), args, &out, &errOut)
+		if strings.Contains(out.String(), secret) || strings.Contains(errOut.String(), secret) {
+			t.Fatalf("args %v leaked environment token:\nstdout: %s\nstderr: %s", args, out.String(), errOut.String())
+		}
+	}
+}
+
+func TestRunsFromAnyDirectoryWithoutWritingFiles(t *testing.T) {
+	cleanEnv(t)
+	server := newFakeServer(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var out, errOut strings.Builder
+	code := Run(context.Background(), []string{
+		"--url", server.URL, "--token", "test-token", "--org", "acorn", "--once", "--no-color",
+	}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "#1") {
+		t.Fatalf("output missing pull request:\n%s", out.String())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("revdeck wrote local files: %v", entries)
+	}
+}
+
+func TestNoImplicitInstanceOrOrganization(t *testing.T) {
+	cleanEnv(t)
+	t.Setenv("FORGEJO_TOKEN", "test-token")
+	server := newFakeServer(t)
+	for _, args := range [][]string{{"--once", "--org", "acorn"}, {"--once", "--url", server.URL}} {
+		var out, stderr strings.Builder
+		if Run(context.Background(), args, &out, &stderr) == 0 || !strings.Contains(stderr.String(), "url is required") && !strings.Contains(stderr.String(), "specify --org") {
+			t.Fatalf("unexpected result: %s", stderr.String())
+		}
+	}
+}
+
+func TestCanceledSnapshotIsNotAnEmptySuccess(t *testing.T) {
+	cleanEnv(t)
+	server := newFakeServer(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, mode := range []string{"--json", "--once"} {
+		var out, stderr strings.Builder
+		code := Run(ctx, []string{mode, "--url", server.URL, "--token", "test-token", "--repo", "acorn/alpha"}, &out, &stderr)
+		if code == 0 || out.Len() != 0 || !strings.Contains(stderr.String(), "context canceled") {
+			t.Fatalf("%s: code=%d stdout=%q stderr=%q", mode, code, out.String(), stderr.String())
+		}
+	}
+}
+
+func TestHelpDoesNotMaskInvalidFlags(t *testing.T) {
+	var out, stderr strings.Builder
+	if code := Run(t.Context(), []string{"--interval", "invalid", "--help"}, &out, &stderr); code != 2 {
+		t.Fatalf("code = %d, want 2", code)
+	}
+}

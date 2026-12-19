@@ -1,0 +1,14 @@
+/revdeck
+/dist/
+.DS_Store
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.log
+*.out
+*.test
+*.prof
+/.idea/
+/.vscode/

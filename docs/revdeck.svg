@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">revdeck — pull request queue</title>
+  <rect x="2" y="2" width="124" height="124" rx="29" fill="#10233a" stroke="#37516c" stroke-width="3"/>
+  <g fill="none" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 40v48m0-16c0-17 31-9 31-27v-5" stroke="#5fe4ca"/>
+    <g stroke="#5fe4ca" fill="#10233a">
+      <circle cx="32" cy="33" r="8"/><circle cx="32" cy="95" r="8"/><circle cx="63" cy="33" r="8"/>
+    </g>
+    <path d="M86 33h14M75 64h25M75 95h15" stroke="#edf6ff"/>
+    <path d="m51 85 6 6 11-14" stroke="#ffb562" stroke-width="6"/>
+  </g>
+</svg>

@@ -1,2 +1,94 @@
-# revdeck
-A live terminal dashboard for code reviews. Forgejo support today, GitHub and GitLab planned.
+<p align="center"><img src="docs/revdeck.svg" width="104" height="104" alt="revdeck"></p>
+
+# Revdeck
+
+Find the next change that needs a reviewer. **Revdeck** puts open
+pull requests from multiple repositories into one read-only terminal board.
+Unassigned changes with no reviews rise to the top. Scan the size of each
+change, then press Enter to open it in your browser.
+
+**Provider support** · Forgejo is available today. GitHub and GitLab are planned.
+
+```text
+╭─ revdeck · acorn ────────────────────────────────────────────────────────╮
+│ STATUS       REPO    PR  TITLE                   ADD  DEL  LINES COMMITS │
+├──────────────────────────────────────────────────────────────────────────┤
+│ ● neu        atlas  #42  Add offline search      +54  −11     65       3 │
+│ ◐ reviewt    docs   #18  Explain sync options     +9   −2     11       1 │
+│ ⠋ in Review  atlas  #39  Restore saved filters   +21   −7     28       2 │
+│ ✓ approved   api     #7  Fix empty responses      +5   −1      6       1 │
+╰──────────────────────────────────────────────────────────────────────────╯
+```
+
+## Quick start
+
+From a checkout, use the Go version in [go.mod](go.mod).
+
+```sh
+go build -trimpath -o revdeck ./cmd/revdeck
+export FORGEJO_URL=https://forgejo.example.org
+# Supply FORGEJO_TOKEN through your secret manager.
+./revdeck --org acorn
+```
+
+Use a read-only token for the selected instance with access to the repositories,
+pull requests and reviews you want to see. Organization and team discovery also
+need permission to list those resources. Avoid passing secrets via `--token`
+because process lists and shell history can expose them. Use HTTPS. Plain HTTP
+is limited to loopback IPs for development. Use the final instance URL, as the
+client does not follow redirects.
+
+## Choose a queue
+
+```sh
+./revdeck --team acorn/platform
+./revdeck --org acorn --team platform --interval 30s
+./revdeck --repo acorn/atlas,acorn/api --repo garden/docs
+./revdeck --org acorn --once --no-color
+./revdeck --repo acorn/atlas --json | jq '.items[] | select(.assigned == false)'
+```
+
+A team narrows the organization selection. Explicit repositories are added
+and deduplicated. Discovery skips archived repositories. With no selection
+flags, revdeck uses the first available value from `FORGEJO_REPOS` (comma-separated),
+`FORGEJO_TEAM`, then `FORGEJO_ORG`. Set `FORGEJO_ORG` for an unqualified team.
+Use `--url` to override `FORGEJO_URL`. There is no built-in server or organization.
+
+## Reading the board
+
+The terminal labels include German text. Ready changes appear in this order.
+
+| Status | Meaning |
+| --- | --- |
+| ● neu | Unassigned, no reviews yet |
+| ◐ reviewt | Unassigned, previously reviewed |
+| ⠋ in Review | Assigned, with unreviewed changes first |
+| ✓ approved | Approved and unassigned |
+| ⠋ approved | Approved and still assigned |
+
+Only actual assignees trigger animation. Requesting a review does not change
+the queue. An approval counts when at least one reviewer approves and nobody
+has an outstanding change request. Comments do not override a decision.
+Drafts follow ready changes. Ties use newest update, repository, then PR number.
+
+`LINES` sums additions and deletions. Wider terminals show people and age.
+Colors are optional (`NO_COLOR` or `--no-color`). The board loads immediately
+and refreshes every 15 seconds. Each refresh fetches reviews again. Revdeck
+reuses commit counts in memory for the same repository, merge base and head.
+If one repository fails to refresh, the live
+board keeps its previous rows and shows the error. For automation, inspect
+the JSON `errors` array even on exit code zero because partial results are usable.
+
+| Keys | Action |
+| --- | --- |
+| ↑ / ↓ or j / k | Move selection |
+| g / G or PgUp / PgDn | Jump to an end or move by page |
+| Enter or o | Open the selected PR |
+| r | Refresh now |
+| q or Ctrl+C | Quit |
+
+Run `./revdeck --help` for all options. On 401 or 403, check the selected host,
+token permissions, membership and proxy policy. Try an explicit repository
+if organization listing is unavailable.
+
+See [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md).
