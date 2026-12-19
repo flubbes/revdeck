@@ -89,7 +89,7 @@ func (i Item) LinesChanged() int {
 func NewItem(repo provider.Repository, pull provider.Pull, reviews []provider.Review, commits int) Item {
 	owner, name := splitRepoName(repo.Full())
 	assignees := collectAssignees(pull)
-	reviewers, approvers, stale, changes := classifyReviews(reviews)
+	reviewers, approvers, stale, changes := classifyReviews(reviews, pull.User.Login)
 
 	return Item{
 		Repository:       repo.Full(),
@@ -176,8 +176,9 @@ type reviewRecord struct {
 }
 
 // The latest decisive review per reviewer wins; comments mark a pull
-// request as reviewed but do not replace an approval or change request.
-func classifyReviews(reviews []provider.Review) (reviewers, approvers []string, stale, changesRequested bool) {
+// request as reviewed but do not replace an approval or change request. The
+// author commenting on their own pull request is not a review.
+func classifyReviews(reviews []provider.Review, author string) (reviewers, approvers []string, stale, changesRequested bool) {
 	reviewerSet := map[string]bool{}
 	latest := map[string]reviewRecord{}
 
@@ -187,6 +188,9 @@ func classifyReviews(reviews []provider.Review) (reviewers, approvers []string, 
 			continue
 		}
 		login := strings.TrimSpace(review.User.Login)
+		if login != "" && strings.EqualFold(login, strings.TrimSpace(author)) {
+			continue
+		}
 		if login == "" {
 			login = fmt.Sprintf("review-%d", review.ID)
 		}

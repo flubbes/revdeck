@@ -203,6 +203,8 @@ func TestNewItemStates(t *testing.T) {
 	}{
 		{name: "fresh", want: New},
 		{name: "reviewed", reviews: comment, want: Reviewed},
+		{name: "own comment is not a review", pull: forgejo.Pull{User: forgejo.User{Login: "Alice"}}, reviews: comment, want: New},
+		{name: "own comment while assigned", pull: forgejo.Pull{User: forgejo.User{Login: "alice"}, Assignees: assigned}, reviews: comment, want: InReviewNew},
 		{name: "in review new", pull: forgejo.Pull{Assignees: assigned}, want: InReviewNew},
 		{name: "in review reviewed", pull: forgejo.Pull{Assignees: assigned}, reviews: comment, want: InReviewReviewed},
 		{name: "approved", reviews: approval, want: Approved},
