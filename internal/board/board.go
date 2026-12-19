@@ -85,7 +85,7 @@ func (i Item) LinesChanged() int {
 	return i.Additions + i.Deletions
 }
 
-// NewItem builds a board item from a Forgejo pull request and its reviews.
+// NewItem builds a board item from a pull request and its reviews.
 func NewItem(repo provider.Repository, pull provider.Pull, reviews []provider.Review, commits int) Item {
 	owner, name := splitRepoName(repo.Full())
 	assignees := collectAssignees(pull)
