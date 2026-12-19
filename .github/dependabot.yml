@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Modules ship in the binaries; only a "fix" makes release-please release them.
+    commit-message:
+      prefix: fix
+      include: scope
   - package-ecosystem: github-actions
     directory: /
     schedule:
