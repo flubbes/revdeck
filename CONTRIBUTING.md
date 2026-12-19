@@ -46,3 +46,13 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) for every
 commit in a pull request. Examples include `feat(board): show reviews`,
 `fix: preserve selection` and `refactor(api)!: change the response format`.
 See the commit check in [ci.yml](.github/workflows/ci.yml) for the accepted types.
+
+## Releases
+
+Releases use [release-please](https://github.com/googleapis/release-please) and
+Conventional Commits. Release Please opens or updates a release pull request
+with the next version, `CHANGELOG.md`, and the Homebrew formula tag. Merging it
+creates the version tag and a draft GitHub release; the release workflow builds
+macOS and Linux binaries, attaches them with checksums, and publishes the
+release. Maintainers configure the `RELEASE_PLEASE_TOKEN` secret so CI runs on
+release pull requests.
