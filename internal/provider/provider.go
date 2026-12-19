@@ -17,6 +17,17 @@ type Repository struct {
 		Login string `json:"login"`
 	} `json:"owner"`
 	Archived bool `json:"archived"`
+	Empty    bool `json:"empty"`
+	Mirror   bool `json:"mirror"`
+	// HasPullRequests is nil when the forge does not report it.
+	HasPullRequests *bool `json:"has_pull_requests"`
+}
+
+// HasBoard reports whether the repository can have open pull requests worth
+// showing. Forgejo answers pull request calls on empty repositories, mirrors
+// and repositories with pull requests disabled with 404.
+func (r Repository) HasBoard() bool {
+	return !r.Archived && !r.Empty && !r.Mirror && (r.HasPullRequests == nil || *r.HasPullRequests)
 }
 
 // Full returns owner/name.

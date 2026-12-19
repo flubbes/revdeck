@@ -339,8 +339,8 @@ func resolveRepositories(ctx context.Context, client provider.Client, sel select
 		return nil, "", errors.New("team name is empty")
 	}
 	byName := map[string]provider.Repository{}
-	addRepo := func(repo provider.Repository, skipArchived bool) {
-		if skipArchived && repo.Archived {
+	addRepo := func(repo provider.Repository, discovered bool) {
+		if discovered && !repo.HasBoard() {
 			return
 		}
 		full := repo.Full()
@@ -352,9 +352,9 @@ func resolveRepositories(ctx context.Context, client provider.Client, sel select
 			byName[key] = repo
 		}
 	}
-	addList := func(repos []provider.Repository, skipArchived bool) {
+	addList := func(repos []provider.Repository, discovered bool) {
 		for _, repo := range repos {
-			addRepo(repo, skipArchived)
+			addRepo(repo, discovered)
 		}
 	}
 
