@@ -72,6 +72,9 @@ jobs:
           binary="$(find dist -type f -name revdeck -path '*linux_amd64*' -print -quit)"
           test -n "$binary"
           test "$("$binary" --version)" = "revdeck ${TAG#v}"
+          for archive in dist/*.tar.gz; do
+            tar -tzf "$archive" THIRD_PARTY_NOTICES LICENSE
+          done
           ls -l dist/*.tar.gz dist/checksums.txt
 
       - name: Upload release artifacts
