@@ -45,4 +45,4 @@ unreviewed contributor code on a maintainer machine or a self-hosted runner.
 Use [Conventional Commits](https://www.conventionalcommits.org/) for every
 commit in a pull request. Examples include `feat(board): show reviews`,
 `fix: preserve selection` and `refactor(api)!: change the response format`.
-See [commit-lint](.github/workflows/ci.yml) for the accepted types.
+See the commit check in [ci.yml](.github/workflows/ci.yml) for the accepted types.

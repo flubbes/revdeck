@@ -1,6 +1,7 @@
 name: CI
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: '17 6 * * 1'
 
@@ -12,31 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  commit-lint:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Check Conventional Commit subjects
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        shell: bash
-        run: |
-          pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([^)]+\))?!?: [^[:space:]].*$'
-          git rev-list "$BASE..$HEAD_SHA" | while read -r sha; do
-            subject=$(git show -s --format=%s "$sha")
-            if ! [[ "$subject" =~ $pattern ]]; then
-              echo "::error::Commit $sha needs a Conventional Commit subject, e.g. feat(board): show reviews"
-              exit 1
-            fi
-          done
-
   secret-scan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     container:
@@ -62,25 +40,53 @@ jobs:
           gitleaks dir "$@" .
 
   verify:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check Conventional Commit subjects
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([^)]+\))?!?: [^[:space:]].*$'
+          git rev-list "$BASE..$HEAD_SHA" | while read -r sha; do
+            subject=$(git show -s --format=%s "$sha")
+            if ! [[ "$subject" =~ $pattern ]]; then
+              echo "::error::Commit $sha needs a Conventional Commit subject, e.g. feat(board): show reviews"
+              exit 1
+            fi
+          done
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
+
+      - name: Install golangci-lint
+        shell: bash
+        run: |
+          version=v2.16.0
+          archive="golangci-lint-${version#v}-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/golangci/golangci-lint/releases/download/$version/$archive"
+          echo "9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/golangci-lint-${version#v}-linux-amd64" >> "$GITHUB_PATH"
+
       - name: Check, test and build
         run: |
           go mod tidy -diff
           go mod verify
           test -z "$(gofmt -l .)"
-          go vet ./...
-          go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
+          golangci-lint run --timeout 10m
           go test -race -count=1 ./...
-          go build -trimpath ./...
+          go build ./...
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -test ./...
           git diff --exit-code -- go.mod go.sum
