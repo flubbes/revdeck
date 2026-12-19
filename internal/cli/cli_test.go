@@ -819,3 +819,38 @@ func TestLiveRepositoryDiscovery(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestDiscoverySkipsRepositoriesWithoutPullRequests(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[
+			{"full_name":"acorn/active","has_pull_requests":true},
+			{"full_name":"acorn/unreported"},
+			{"full_name":"acorn/archived","archived":true},
+			{"full_name":"acorn/disabled","has_pull_requests":false},
+			{"full_name":"acorn/empty","empty":true,"has_pull_requests":true},
+			{"full_name":"acorn/mirror","mirror":true,"has_pull_requests":true}
+		]`))
+	}))
+	defer server.Close()
+	client, err := forgejo.New(server.URL, "dummy", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(sel selection) string {
+		repos, _, err := resolveRepositories(t.Context(), client, sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, repo := range repos {
+			out = append(out, repo.Full())
+		}
+		return strings.Join(out, " ")
+	}
+	if got := names(selection{org: "acorn", orgSelected: true}); got != "acorn/active acorn/unreported" {
+		t.Errorf("discovered = %q", got)
+	}
+	if got := names(selection{org: "acorn", orgSelected: true, repos: []string{"disabled"}}); got != "acorn/active acorn/disabled acorn/unreported" {
+		t.Errorf("explicit repository must not be filtered: %q", got)
+	}
+}
