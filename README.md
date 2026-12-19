@@ -1,6 +1,12 @@
+<div align="center">
+
+<img src="docs/revdeck.svg" width="96" height="96" alt="Revdeck logo">
+
 # Revdeck
 
 Read-only terminal board for open pull requests on Forgejo and GitHub.
+
+</div>
 
 ## Install
 
@@ -16,13 +22,15 @@ Update: `brew update && brew upgrade revdeck`
 
 ### mise
 
-<!-- x-release-please-start-version -->
 ```sh
-mise use -g go@latest go:github.com/flubbes/revdeck/cmd/revdeck@v0.3.2
+mise use -g github:flubbes/revdeck
 ```
-<!-- x-release-please-end -->
 
-Update: `mise upgrade --global --bump`
+Update: `mise upgrade github:flubbes/revdeck`
+
+### Binaries
+
+Download macOS and Linux builds (amd64, arm64) with checksums from [Releases](https://github.com/flubbes/revdeck/releases/latest).
 
 ### From source
 
@@ -59,7 +67,7 @@ A provider subcommand is required.
 | Forgejo | `FORGEJO_URL` (required unless `--url`) | `FORGEJO_TOKEN` |
 | GitHub | `GITHUB_URL` (default `https://github.com`) | `GH_TOKEN`, then `GITHUB_TOKEN` |
 
-Without selection flags, the selected provider uses the first available environment value: `*_REPOS` (comma-separated), `*_TEAM`, then `*_ORG`. `*_ORG` supplies the organization for unqualified `--team` and `--repo` names. Organization and team discovery skips archived repositories.
+Without selection flags, the selected provider uses the first available environment value: `*_REPOS` (comma-separated), `*_TEAM`, then `*_ORG`. `*_ORG` supplies the organization for unqualified `--team` and `--repo` names. Organization and team discovery skips repositories that are archived, empty, mirrors, or have pull requests disabled.
 
 Tokens need read access to the selected repositories, pull requests, and reviews; organization and team discovery also needs permission to list them. Prefer environment variables; `--token` can appear in process lists and shell history. Set the URL and token environment variables together when switching instances. HTTPS is required outside loopback; redirects are not followed.
 
@@ -73,11 +81,11 @@ Tokens need read access to the selected repositories, pull requests, and reviews
 | `✓ approved` | Approved, unassigned |
 | `⠋ approved` | Approved, assigned |
 
-Only actual assignees count as assigned; requested reviewers do not. A pull request is approved when at least one current approval exists and no change request is outstanding. Comments do not override decisions. Stale approvals are ignored; a stale approval without a current approval shows `↻ re-review`, and change requests take precedence and show `✗ changes`. Assigned rows keep the animated spinner instead of `↻`/`✗`.
+Only actual assignees count as assigned; requested reviewers do not. A pull request is approved when at least one current approval exists and no change request is outstanding. Comments do not override decisions, and the author's own comments do not count as a review. Stale approvals are ignored; a stale approval without a current approval shows `↻ re-review`, and change requests take precedence and show `✗ changes`. Assigned rows keep the animated spinner instead of `↻`/`✗`.
 
 Rows sort by the status order above, with drafts after all ready rows; ties use newest update, then repository, then pull request number.
 
-The live board refreshes every 60 seconds by default. A refresh that shows a new pull request plays a short chime. Organization and team discovery refreshes every five minutes or on `r`. Failed refreshes keep previous rows marked `! stale` with the last successful fetch time.
+The live board refreshes every 60 seconds by default. A new pull request in an already loaded repository plays a short chime. Organization and team discovery refreshes every five minutes or on `r`; if it fails, the known repositories keep refreshing. Failed refreshes keep previous rows marked `! stale` with the last successful fetch time.
 
 ## Keys
 

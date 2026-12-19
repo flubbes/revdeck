@@ -18,7 +18,7 @@
     { "type": "build", "section": "Build System", "hidden": true },
     { "type": "ci", "section": "Continuous Integration", "hidden": true }
   ],
-  "extra-files": ["Formula/revdeck.rb", "README.md"],
+  "extra-files": ["Formula/revdeck.rb"],
   "packages": {
     ".": {}
   }
