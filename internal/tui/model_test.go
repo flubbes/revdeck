@@ -269,7 +269,10 @@ func TestRefreshAndPartialFailureKeepsItems(t *testing.T) {
 		Scope: "acorn",
 		Color: false,
 		Now:   func() time.Time { return now },
-		Load: func(context.Context) board.Result {
+		Load: func(_ context.Context, manual bool) board.Result {
+			if !manual {
+				t.Error("expected manual refresh")
+			}
 			loadCalls++
 			return board.Result{Items: items, FetchedAt: now}
 		},
@@ -450,6 +453,37 @@ func TestReviewDecisionLabels(t *testing.T) {
 	} {
 		if label, _ := statusInfo(tc.item, 0); label != tc.want {
 			t.Errorf("%q, want %q", label, tc.want)
+		}
+	}
+}
+
+func TestRefreshSelectionAndStaleRows(t *testing.T) {
+	now := time.Now()
+	m := New(Options{})
+	items := []board.Item{{Repository: "a/b", Number: 1}, {Repository: "a/b", Number: 2}, {Repository: "a/b", Number: 3}}
+	m.applyResult(board.Result{Items: items, FetchedAt: now})
+	m.selectIndex(1)
+	m.applyResult(board.Result{Items: []board.Item{items[0], items[2]}, FetchedAt: now})
+	if m.state.SelectedKey != items[2].Key() {
+		t.Fatal(m.state.SelectedKey)
+	}
+	m.applyResult(board.Result{Errors: []board.RepoError{{Repository: "a/b", Err: errors.New("offline")}}, FetchedAt: now.Add(time.Minute)})
+	m.applyResult(board.Result{DiscoveryError: errors.New("offline")})
+	if !m.state.Stale["a/b"].Equal(now) || strings.Count(m.View().Content, "! stale") != 3 {
+		t.Fatal(m.View().Content)
+	}
+	m.applyResult(board.Result{Items: items[:1], FetchedAt: now.Add(time.Hour)})
+	if len(m.state.Stale) > 0 || m.state.SelectedKey != items[0].Key() {
+		t.Fatal(m.state)
+	}
+}
+
+func TestCompactStats(t *testing.T) {
+	item := board.Item{Repository: "acorn/alpha", Number: 123, Title: "A long change", Commits: 37, Additions: 200, Deletions: 23}
+	view := RenderStatic(ViewState{Items: []board.Item{item}}, 40, false, time.Now())
+	for _, want := range []string{"LINES", "COMMITS", "#123", "223", "37"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in %s", want, view)
 		}
 	}
 }

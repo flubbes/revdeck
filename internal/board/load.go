@@ -21,9 +21,11 @@ func (e RepoError) Error() string {
 
 // Result is one snapshot of the board.
 type Result struct {
-	Items     []Item
-	Errors    []RepoError
-	FetchedAt time.Time
+	Scope          string
+	DiscoveryError error
+	Items          []Item
+	Errors         []RepoError
+	FetchedAt      time.Time
 }
 
 // Loader fetches open pull requests for a fixed repository set.

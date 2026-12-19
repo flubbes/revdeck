@@ -8,6 +8,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/flubbes/revdeck/internal/board"
+	"github.com/flubbes/revdeck/internal/forgejo"
 )
 
 func cleanEnv(t *testing.T) {
@@ -376,5 +380,47 @@ func TestInstanceBoundCredentials(t *testing.T) {
 		if strings.HasPrefix(entry, "FORGEJO_TOKEN=") {
 			t.Fatal("opener inherited token")
 		}
+	}
+}
+
+func TestLiveRepositoryDiscovery(t *testing.T) {
+	now := time.Now()
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/orgs/acorn/repos":
+			requests++
+			switch requests {
+			case 1:
+				_, _ = w.Write([]byte(`[{"full_name":"acorn/new"}]`))
+			case 2:
+				w.WriteHeader(http.StatusBadGateway)
+			default:
+				_, _ = w.Write([]byte("[]"))
+			}
+		case "/api/v1/repos/acorn/new/pulls":
+			_, _ = w.Write([]byte("[]"))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := forgejo.New(server.URL, "dummy", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := liveLoader(board.Loader{Client: client}, selection{org: "acorn", orgSelected: true}, func() time.Time { return now })
+	if got := load(t.Context(), true); got.Scope != "acorn · 1 Repo" || len(got.Errors) > 0 {
+		t.Fatal(got)
+	}
+	if got := load(t.Context(), false); got.Scope != "acorn · 1 Repo" {
+		t.Fatal(got)
+	}
+	now = now.Add(6 * time.Minute)
+	if got := load(t.Context(), false); got.DiscoveryError == nil {
+		t.Fatal(got)
+	}
+	if got := load(t.Context(), true); got.Scope != "acorn · 0 Repos" {
+		t.Fatal(got)
 	}
 }
