@@ -300,6 +300,17 @@ func TestUsageDoesNotLeakEnvironmentToken(t *testing.T) {
 	}
 }
 
+func TestDevNullIsNotTerminal(t *testing.T) {
+	file, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	defer func() { _ = file.Close() }()
+	if isTerminal(file) {
+		t.Fatalf("%s must not be treated as a terminal", os.DevNull)
+	}
+}
+
 func TestRunsFromAnyDirectoryWithoutWritingFiles(t *testing.T) {
 	cleanEnv(t)
 	server := newFakeServer(t)
