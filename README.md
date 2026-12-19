@@ -52,7 +52,9 @@ A team narrows the organization selection. Explicit repositories are added
 and deduplicated. Discovery skips archived repositories. With no selection
 flags, revdeck uses the first available value from `FORGEJO_REPOS` (comma-separated),
 `FORGEJO_TEAM`, then `FORGEJO_ORG`. Set `FORGEJO_ORG` for an unqualified team.
-Use `--url` to override `FORGEJO_URL`. There is no built-in server or organization.
+Set `FORGEJO_URL` and `FORGEJO_TOKEN` together when switching instances.
+Revdeck refuses to use an inherited token if `--url` differs from the configured
+URL. Browser links must share its origin. The opener does not inherit the token.
 
 ## Reading the board
 
