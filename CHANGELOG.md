@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.4](https://github.com/flubbes/revdeck/compare/v0.3.3...v0.3.4) (2026-12-26)
+
+
+### Bug Fixes
+
+* **deps:** bump github.com/charmbracelet/x/ansi from 0.12.1 to 0.12.2 ([71b6670](https://github.com/flubbes/revdeck/commit/71b66708e469805a02f14c2f8b26bfb1388f427e))
+
 ## [0.3.3](https://github.com/flubbes/revdeck/compare/v0.3.2...v0.3.3) (2026-12-19)
 
 
