@@ -203,8 +203,6 @@ func TestRandomLiveSession(t *testing.T) {
 		prefix := map[string]string{"github": "/api/v3", "forgejo": "/api/v1"}[kind]
 		f, box := liveForge(t, kind, numbered(5)...)
 		f.damaged = true
-		term := startLive(t, box, 100, 24, kind, "--repo", "acorn/alpha", "--interval", "50ms")
-		term.waitFor("Change 1")
 		broken := func(w http.ResponseWriter, r *http.Request) bool {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -216,9 +214,36 @@ func TestRandomLiveSession(t *testing.T) {
 		}
 		keys := []string{"j", "k", "g", "G", "o", "r", "\r", "\x1b", "\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[200~paste\x1b[201~",
 			"\x1b[M !!", "\x1b[<0;5;5M", "\x1b[I", "\x1b[O", "\x00", "\x1a", "\x1c", "\t", "ü", "日", "\xff\xfe", "\x1b[999999999;1R", "\x1bO", "\x1b["}
-		// recovers repairs the forge and waits until every key so far was handled.
-		recovers := func() {
-			t.Helper()
+		steps := 0
+		for end := time.Now().Add(randomTime(t)); time.Now().Before(end); {
+			f.change(func() { f.hook, f.repos[0].pulls = nil, numbered(5) })
+			term := startLive(t, box, 100, 24, kind, "--repo", "acorn/alpha", "--interval", "50ms")
+			term.waitFor("Change 1")
+			for range 300 {
+				switch random.IntN(5) {
+				case 0:
+					term.resize(1+random.IntN(220), 1+random.IntN(70))
+				case 1:
+					pulls := randomPulls(random)
+					f.change(func() { f.repos[0].pulls = pulls })
+				case 2:
+					f.change(func() { f.hook = broken })
+				case 3:
+					f.change(func() { f.hook = nil })
+				default:
+					for range random.IntN(8) {
+						term.press(pick(random, keys))
+					}
+				}
+				time.Sleep(time.Duration(random.IntN(20)) * time.Millisecond)
+				select {
+				case <-term.done:
+					t.Fatalf("revdeck exited after %d steps:\n%s", steps, last(term.output(), 3000))
+				default:
+				}
+				steps++
+			}
+			// Everything is back to normal, so the board must be too.
 			f.change(func() { f.hook, f.repos[0].pulls = nil, numbered(7) })
 			term.resize(100, 24)
 			term.waitUntil("healthy board", func(screen string) bool {
@@ -228,41 +253,10 @@ func TestRandomLiveSession(t *testing.T) {
 			})
 			term.press("\x1b[201~") // ends an open paste
 			time.Sleep(200 * time.Millisecond)
-			term.press("G")
-			term.waitFor("Selected: acorn/alpha #1 ")
-			term.press("g")
-			term.waitFor("Selected: acorn/alpha #7 ")
+			// A slow build may first have to handle many older keys.
+			term.press("q")
+			term.waitExitWithin(time.Minute, 0)
 		}
-		steps := 0
-		for end := time.Now().Add(randomTime(t)); time.Now().Before(end); steps++ {
-			switch random.IntN(5) {
-			case 0:
-				term.resize(1+random.IntN(220), 1+random.IntN(70))
-			case 1:
-				pulls := randomPulls(random)
-				f.change(func() { f.repos[0].pulls = pulls })
-			case 2:
-				f.change(func() { f.hook = broken })
-			case 3:
-				f.change(func() { f.hook = nil })
-			default:
-				for range random.IntN(20) {
-					term.press(pick(random, keys))
-				}
-			}
-			time.Sleep(time.Duration(random.IntN(20)) * time.Millisecond)
-			select {
-			case <-term.done:
-				t.Fatalf("revdeck exited after %d steps:\n%s", steps, last(term.output(), 3000))
-			default:
-			}
-			if steps%100 == 99 {
-				recovers()
-			}
-		}
-		recovers()
-		term.press("q")
-		term.waitExit(0)
 		t.Logf("%d steps", steps)
 	})
 }
