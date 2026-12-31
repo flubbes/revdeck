@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/flubbes/revdeck/internal/board"
 )
@@ -128,7 +129,8 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.layout = computeTableLayout(m.state.Items, m.width, m.now())
 		m.ensureVisible()
-		return m, nil
+		// A frame for the old size may arrive late and leave its scroll region behind.
+		return m, tea.Sequence(tea.Raw(ansi.SetTopBottomMargins(0, 0)), tea.ClearScreen)
 	case animTickMsg:
 		m.tickPending = m.hasAssignments
 		if m.hasAssignments {

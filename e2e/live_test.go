@@ -255,6 +255,35 @@ func TestLiveResize(t *testing.T) {
 	})
 }
 
+// A frame for the old size can still arrive after the window has changed. When
+// it scrolls, it must not leave a scroll region of the old height behind.
+func TestLiveResizeWhileScrolling(t *testing.T) {
+	t.Parallel()
+	f, box := liveForge(t, "forgejo", numbered(60)...)
+	term := startLive(t, box, 100, 24, liveArgs(f)...)
+	term.waitFor("Change 27")
+	want := term.text()
+	for round := range 10 {
+		term.resize(100, 14)
+		term.press("g" + strings.Repeat("j", 12))
+		term.waitFor("Selected: acorn/alpha #21 ")
+		term.mu.Lock() // a busy terminal: the next frame arrives late
+		term.press("j")
+		time.Sleep(60 * time.Millisecond)
+		term.screen.Resize(100, 24)
+		err := pty.Setsize(term.pty, size(100, 24))
+		term.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		term.waitFor("Selected: acorn/alpha #49 ")
+		term.press("g")
+		term.waitUntil(fmt.Sprintf("the same board as before in round %d", round), func(screen string) bool { return screen == want })
+	}
+	term.press("q")
+	term.waitExit(0)
+}
+
 func TestLiveRefresh(t *testing.T) {
 	bothForges(t, func(t *testing.T, kind string) {
 		f, box := liveForge(t, kind, numbered(3)...)
