@@ -81,7 +81,8 @@ func rateLimit(resp *http.Response, now time.Time) (bool, time.Time) {
 	return resp.StatusCode == http.StatusTooManyRequests, time.Time{}
 }
 
-func cleanMessage(message string) string {
+// CleanMessage makes text from a server safe to print on one terminal line.
+func CleanMessage(message string) string {
 	cleaned := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r) {
 			return ' '
@@ -100,9 +101,9 @@ func errorMessage(body []byte, contentType string) string {
 		Error   string `json:"error"`
 	}
 	if json.Unmarshal(body, &payload) == nil {
-		message := cleanMessage(payload.Message)
+		message := CleanMessage(payload.Message)
 		if message == "" {
-			message = cleanMessage(payload.Error)
+			message = CleanMessage(payload.Error)
 		}
 		if message != "" {
 			return message
@@ -116,7 +117,7 @@ func errorMessage(body []byte, contentType string) string {
 	if strings.Contains(contentType, "text/html") || strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
 		return ""
 	}
-	return cleanMessage(text)
+	return CleanMessage(text)
 }
 
 func truncateMessage(message string) string {

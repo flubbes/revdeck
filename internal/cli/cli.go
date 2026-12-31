@@ -18,6 +18,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
+	"github.com/flubbes/revdeck/internal/apiclient"
 	"github.com/flubbes/revdeck/internal/board"
 	"github.com/flubbes/revdeck/internal/forgejo"
 	"github.com/flubbes/revdeck/internal/github"
@@ -157,7 +158,7 @@ func runProvider(ctx context.Context, name string, args []string, out, errOut io
 
 	repos, scope, err := resolveRepositories(ctx, client, selection)
 	if err != nil {
-		_, _ = fmt.Fprintf(errOut, "revdeck: %v\n", err)
+		_, _ = fmt.Fprintf(errOut, "revdeck: %s\n", apiclient.CleanMessage(err.Error()))
 		return 1
 	}
 	if len(repos) == 0 && (*onceFlag || *jsonFlag) {
@@ -440,7 +441,7 @@ func exitCodeFor(result board.Result, repoCount int, errOut io.Writer) int {
 	}
 	if len(result.Errors) >= repoCount {
 		for _, repoErr := range result.Errors {
-			_, _ = fmt.Fprintf(errOut, "revdeck: %s: %v\n", repoErr.Repository, repoErr.Err)
+			_, _ = fmt.Fprintf(errOut, "revdeck: %s\n", apiclient.CleanMessage(repoErr.Error()))
 		}
 		return 1
 	}
