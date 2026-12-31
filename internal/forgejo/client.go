@@ -197,6 +197,9 @@ func listPages[T any](ctx context.Context, c *Client, path string, query url.Val
 		if err != nil {
 			return nil, err
 		}
+		if items == nil {
+			return nil, fmt.Errorf("unexpected answer without a list for %s", path)
+		}
 		all = append(all, items...)
 		// Use pagination metadata without forwarding credentials to a Link URL.
 		total, _ := strconv.Atoi(headers.Get("X-Total-Count"))

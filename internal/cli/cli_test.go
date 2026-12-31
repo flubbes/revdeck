@@ -789,7 +789,7 @@ func TestLiveRepositoryDiscovery(t *testing.T) {
 			case 1:
 				_, _ = w.Write([]byte(`[{"full_name":"acorn/new"}]`))
 			case 2:
-				w.WriteHeader(http.StatusBadGateway)
+				w.WriteHeader(http.StatusInternalServerError)
 			default:
 				_, _ = w.Write([]byte("[]"))
 			}

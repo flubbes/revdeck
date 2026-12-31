@@ -183,6 +183,7 @@ func TestListPagesRejectsEmptyNextPage(t *testing.T) {
 			w.Header().Set("Link", `<https://api.github.com/orgs/acorn/repos?page=2>; rel="next"`)
 			writeJSON(t, w, []map[string]any{{"name": "first", "full_name": "acorn/first"}})
 		case "2":
+			w.Header().Set("Link", `<https://api.github.com/orgs/acorn/repos?page=3>; rel="next"`)
 			writeJSON(t, w, []map[string]any{})
 		default:
 			t.Errorf("unexpected page %q", r.URL.Query().Get("page"))

@@ -184,9 +184,12 @@ func listPages[T any](ctx context.Context, c *Client, path string, query url.Val
 		if err != nil {
 			return nil, err
 		}
+		if items == nil {
+			return nil, fmt.Errorf("unexpected answer without a list for %s", path)
+		}
 		all = append(all, items...)
 		next := hasNextLink(headers)
-		if len(items) == 0 && (page > 1 || next) {
+		if len(items) == 0 && next {
 			return nil, fmt.Errorf("empty intermediate page for %s", path)
 		}
 		if !next {

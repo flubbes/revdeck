@@ -11,8 +11,12 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
+
+// retryDelays are the pauses before a request that hit a short outage is sent again.
+var retryDelays = []time.Duration{200 * time.Millisecond, time.Second}
 
 // maxCacheBytes bounds the response bodies kept for conditional requests.
 const maxCacheBytes = 64 << 20
@@ -88,8 +92,31 @@ func NewClient(config Config) *Client {
 func (c *Client) BaseURL() string { return c.config.BaseURL }
 
 // GetJSON decodes the response of a GET request into out and returns the
-// response headers.
+// response headers. It repeats the request when a proxy reports an outage or
+// the connection breaks, but not after a timeout or a refusal.
 func (c *Client) GetJSON(ctx context.Context, path string, query url.Values, out any) (http.Header, error) {
+	for attempt := 0; ; attempt++ {
+		header, err := c.getJSON(ctx, path, query, out)
+		if err == nil || attempt == len(retryDelays) || !shortOutage(err) {
+			return header, err
+		}
+		select {
+		case <-time.After(retryDelays[attempt]):
+		case <-ctx.Done():
+			return nil, err
+		}
+	}
+}
+
+func shortOutage(err error) bool {
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode >= http.StatusBadGateway && httpErr.StatusCode <= http.StatusGatewayTimeout
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED)
+}
+
+func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out any) (http.Header, error) {
 	endpoint := c.config.BaseURL + path
 	if len(query) > 0 {
 		endpoint += "?" + query.Encode()
