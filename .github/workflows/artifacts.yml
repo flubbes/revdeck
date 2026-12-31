@@ -1,0 +1,115 @@
+name: Build and test artifacts
+
+# Builds the release archives and runs the black-box tests against every one of
+# them on its own platform. CI uses it for pull requests, Release before it
+# publishes exactly the files tested here.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag; empty builds a snapshot of the current commit
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install GoReleaser
+        shell: bash
+        run: |
+          version=v2.20.6
+          archive="goreleaser_Linux_x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/goreleaser/goreleaser/releases/download/$version/$archive"
+          echo "73322553fcadde34cb79b8f889d97f08065d9eb33d54aa99a14500fd3c3def02  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" goreleaser
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Build archives
+        env:
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          if [ -n "$TAG" ]; then mode=--skip=publish; else mode=--snapshot; fi
+          goreleaser release --clean "$mode"
+
+      - name: Check archives
+        shell: bash
+        run: |
+          (cd dist && sha256sum -c checksums.txt)
+          test "$(ls dist/*.tar.gz | wc -l)" -eq 4
+          for archive in dist/*.tar.gz; do
+            tar -tzf "$archive" THIRD_PARTY_NOTICES LICENSE revdeck
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archives
+          path: |
+            dist/*.tar.gz
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    needs: build
+    name: test ${{ matrix.archive }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { archive: linux_amd64, runner: ubuntu-24.04 }
+          - { archive: linux_arm64, runner: ubuntu-24.04-arm }
+          - { archive: darwin_arm64, runner: macos-15 }
+          - { archive: darwin_amd64, runner: macos-15-intel }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: ${{ runner.temp }}/archives
+
+      - name: Test the released program
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/program"
+          tar -xzf "$RUNNER_TEMP"/archives/revdeck_*_"$ARCHIVE".tar.gz -C "$RUNNER_TEMP/program"
+          export REVDECK_BIN="$RUNNER_TEMP/program/revdeck"
+          version=$("$REVDECK_BIN" --version)
+          echo "$version"
+          test -z "$TAG" || test "$version" = "revdeck ${TAG#v}"
+          go test -count=1 ./e2e
+
+      # Linux runs these in CI's own checks.
+      - name: Test the packages
+        if: inputs.tag == '' && runner.os == 'macOS'
+        run: go test -race -count=1 ./internal/...

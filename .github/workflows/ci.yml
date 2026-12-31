@@ -39,7 +39,7 @@ jobs:
           gitleaks git "$@" --log-opts=HEAD .
           gitleaks dir "$@" .
 
-  verify:
+  checks:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -102,3 +102,67 @@ jobs:
           REVDECK_DRIFT: "1"
           GITHUB_TOKEN: ${{ github.token }}
         run: go test -count=1 -run '^(TestSimulationMatchesRealServices|TestRealGitHub)$' -v ./e2e
+
+  # Random answers, keys and window sizes; a failure logs the seed to repeat it.
+  random:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Test with random input
+        env:
+          REVDECK_RANDOM_TIME: ${{ github.event_name == 'schedule' && '15m' || '1m' }}
+        run: go test -race -count=1 -timeout 40m -v -run '^TestRandom' ./e2e
+
+  artifacts:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    uses: ./.github/workflows/artifacts.yml
+
+  # Installs this commit through the Homebrew formula, as if it were released.
+  homebrew:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install, test and start the formula
+        shell: bash
+        run: |
+          tag=$(sed -n 's/.*tag: "\(v[^"]*\)".*/\1/p' Formula/revdeck.rb)
+          git tag -f "$tag" HEAD
+          brew tap-new --no-git local/revdeck
+          tap=$(brew --repository local/revdeck)
+          mkdir -p "$tap/Formula"
+          sed "s|url \"https://github.com/flubbes/revdeck.git\"|url \"file://$GITHUB_WORKSPACE\", using: :git|" Formula/revdeck.rb > "$tap/Formula/revdeck.rb"
+          grep -q "file://" "$tap/Formula/revdeck.rb"
+          brew install --build-from-source local/revdeck/revdeck
+          brew test local/revdeck/revdeck
+          REVDECK_BIN="$(brew --prefix)/bin/revdeck" go test -count=1 -short ./e2e
+
+  # The one required check: it fails unless everything above passed.
+  verify:
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    needs: [secret-scan, checks, random, artifacts, homebrew]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: test "$FAILED" = false
