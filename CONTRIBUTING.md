@@ -40,6 +40,14 @@ build: `REVDECK_BIN=/path/to/revdeck go test ./e2e`. `-short` leaves out the
 20 second timeout. CI compares the simulation with GitHub and Codeberg every
 week; run `REVDECK_DRIFT=1 go test -run TestSimulation ./e2e` to do it yourself.
 
+Random answers, keys and window sizes run for two seconds by default;
+`REVDECK_RANDOM_TIME=5m go test -run TestRandom ./e2e` searches longer. A failure
+logs the seed: `REVDECK_RANDOM_SEED=…` sends the same inputs again, although
+their timing can differ.
+
+CI runs the black-box tests against the release archive of every platform and
+against a Homebrew installation. A release publishes the archives only after they passed.
+
 ## Reviewing forks
 
 Review changes to workflows and scripts before approving a run.
@@ -59,8 +67,8 @@ Releases use [release-please](https://github.com/googleapis/release-please) and
 Conventional Commits. Release Please opens or updates a release pull request
 with the next version, `CHANGELOG.md`, and the Homebrew formula tag. Merging it
 creates the version tag and a draft GitHub release; the release workflow builds
-macOS and Linux binaries, attaches them with checksums, and publishes the
-release. Maintainers configure the `RELEASE_PLEASE_TOKEN` secret with a
+and tests the macOS and Linux binaries, attaches them with checksums, and
+publishes the release. Maintainers configure the `RELEASE_PLEASE_TOKEN` secret with a
 fine-grained token (Contents, Issues and Pull requests read/write; Metadata
 read) so CI runs on release pull requests, and renew it before expiry.
 Maintainers apply branch protection from `.github/main-protection.json` after

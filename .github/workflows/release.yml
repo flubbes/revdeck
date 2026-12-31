@@ -31,60 +31,35 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  publish:
+  artifacts:
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
+    uses: ./.github/workflows/artifacts.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
+
+  publish:
+    needs: [release-please, artifacts]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Install GoReleaser
-        shell: bash
-        run: |
-          version=v2.20.6
-          archive="goreleaser_Linux_x86_64.tar.gz"
-          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/goreleaser/goreleaser/releases/download/$version/$archive"
-          echo "73322553fcadde34cb79b8f889d97f08065d9eb33d54aa99a14500fd3c3def02  $RUNNER_TEMP/$archive" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" goreleaser
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-
-      - name: Build release artifacts
-        run: goreleaser release --clean --skip=publish
-
-      - name: Verify release artifacts
-        env:
-          TAG: ${{ needs.release-please.outputs.tag_name }}
-        shell: bash
-        run: |
-          (cd dist && sha256sum -c checksums.txt)
-          binary="$(find dist -type f -name revdeck -path '*linux_amd64*' -print -quit)"
-          test -n "$binary"
-          test "$("$binary" --version)" = "revdeck ${TAG#v}"
-          for archive in dist/*.tar.gz; do
-            tar -tzf "$archive" THIRD_PARTY_NOTICES LICENSE
-          done
-          ls -l dist/*.tar.gz dist/checksums.txt
+          name: archives
+          path: dist
 
       - name: Upload release artifacts
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: gh release upload "$TAG" dist/*.tar.gz dist/checksums.txt --clobber
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: gh release edit "$TAG" --draft=false --latest
