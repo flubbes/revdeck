@@ -137,14 +137,19 @@ func (term *terminal) waitUntil(what string, done func(screen string) bool) {
 // waitExit checks that the program ends quickly and gives the terminal back.
 func (term *terminal) waitExit(code int) {
 	term.t.Helper()
+	term.waitExitWithin(5*time.Second, code)
+}
+
+func (term *terminal) waitExitWithin(limit time.Duration, code int) {
+	term.t.Helper()
 	select {
 	case <-term.done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(limit):
 		screen := term.text()
 		// Go answers SIGQUIT with the stack of every goroutine.
 		_ = term.cmd.Process.Signal(syscall.SIGQUIT)
 		<-term.done
-		term.t.Fatalf("still running after 5 seconds:\n%s\n%s", screen, last(term.output(), 20000))
+		term.t.Fatalf("still running after %v:\n%s\n%s", limit, screen, last(term.output(), 20000))
 	}
 	if got := term.cmd.ProcessState.ExitCode(); got != code {
 		term.t.Errorf("exit %d, want %d", got, code)
