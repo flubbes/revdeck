@@ -443,3 +443,28 @@ func eventually(t *testing.T, what string, done func() bool) {
 	}
 	t.Fatalf("still waiting for %s after 10 seconds", what)
 }
+
+// Error messages can repeat names and values that the server made up.
+func TestErrorsCannotControlTheTerminal(t *testing.T) {
+	const evil = "\x1b]0;owned\x07\x1b[2J\x7f\u202e"
+	bothForges(t, func(t *testing.T, kind string) {
+		for name, answer := range map[string]object{
+			"repository": {"name": "x", "full_name": "acorn/x" + evil},
+			"value":      {"name": "x", "full_name": "acorn/x", "id": evil},
+		} {
+			f := newForge(t, kind)
+			f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+				if !strings.HasSuffix(r.URL.Path, "/orgs/acorn/repos") {
+					notFound(w)
+					return true
+				}
+				f.answer(w, r, []any{answer})
+				return true
+			}
+			result := run(t, newSandbox(t, f), kind, "--once", "--org", "acorn")
+			if result.code != 1 || result.stderr == "" || strings.ContainsAny(result.stderr, evil[:1]+"\x07\x7f\u202e") {
+				t.Errorf("%s: %+v", name, result)
+			}
+		}
+	})
+}

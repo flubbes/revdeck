@@ -53,6 +53,8 @@ type forge struct {
 	// hook may answer a request itself; it returns true when it did.
 	hook        func(w http.ResponseWriter, r *http.Request) bool
 	notModified int
+	// damaged forges invent names and numbers, so requests for them are expected.
+	damaged bool
 }
 
 func newForge(t *testing.T, kind string, repos ...*repo) *forge {
@@ -94,7 +96,7 @@ func (f *forge) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	path, ok := strings.CutPrefix(r.URL.EscapedPath(), prefix)
-	if !ok {
+	if !ok && !f.damaged {
 		f.t.Errorf("request outside the API: %s", r.URL)
 	}
 	f.route(w, r, path)
@@ -205,7 +207,9 @@ func (f *forge) route(w http.ResponseWriter, r *http.Request, path string) {
 			}
 		}
 	}
-	f.t.Errorf("unexpected request %s", r.URL)
+	if !f.damaged {
+		f.t.Errorf("unexpected request %s", r.URL)
+	}
 	notFound(w)
 }
 
