@@ -2,6 +2,8 @@ package board
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -116,6 +118,16 @@ func (l Loader) loadRepo(ctx context.Context, repo provider.Repository) ([]Item,
 	if len(pulls) == 0 {
 		return nil, nil
 	}
+	seen := map[int]bool{}
+	for _, pull := range pulls {
+		seen[pull.Number] = true
+	}
+	// A pull request that moves to the next page while the list is read appears twice.
+	pulls = slices.DeleteFunc(pulls, func(pull provider.Pull) bool {
+		first := seen[pull.Number]
+		delete(seen, pull.Number)
+		return !first
+	})
 	items := make([]Item, len(pulls))
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -132,12 +144,18 @@ func (l Loader) loadRepo(ctx context.Context, repo provider.Repository) ([]Item,
 			for index := range jobs {
 				pull := pulls[index]
 				details, err := l.Client.LoadPull(runCtx, repo, pull)
+				if err == nil && details.Pull.Number != pull.Number {
+					err = fmt.Errorf("unexpected answer for pull request #%d", pull.Number)
+				}
 				if err != nil {
 					errOnce.Do(func() {
 						firstErr = err
 						cancel()
 					})
 					return
+				}
+				if details.Pull.State != "" && details.Pull.State != "open" {
+					continue // merged or closed since the list was read
 				}
 				items[index] = NewItem(repo, details.Pull, details.Reviews, details.Commits)
 			}
@@ -159,5 +177,5 @@ dispatch:
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return slices.DeleteFunc(items, func(item Item) bool { return item.Number == 0 }), nil
 }
