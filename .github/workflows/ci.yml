@@ -94,3 +94,11 @@ jobs:
           scripts/third-party-notices.sh > /dev/null
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -test ./...
           git diff --exit-code -- go.mod go.sum
+
+      # Weekly only: an outage of GitHub or Codeberg must not block a pull request.
+      - name: Compare the simulated services with the real ones
+        if: github.event_name == 'schedule'
+        env:
+          REVDECK_DRIFT: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go test -count=1 -run '^(TestSimulationMatchesRealServices|TestRealGitHub)$' -v ./e2e
