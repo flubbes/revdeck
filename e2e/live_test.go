@@ -140,7 +140,11 @@ func (term *terminal) waitExit(code int) {
 	select {
 	case <-term.done:
 	case <-time.After(5 * time.Second):
-		term.t.Fatalf("still running after 5 seconds:\n%s", term.text())
+		screen := term.text()
+		// Go answers SIGQUIT with the stack of every goroutine.
+		_ = term.cmd.Process.Signal(syscall.SIGQUIT)
+		<-term.done
+		term.t.Fatalf("still running after 5 seconds:\n%s\n%s", screen, last(term.output(), 20000))
 	}
 	if got := term.cmd.ProcessState.ExitCode(); got != code {
 		term.t.Errorf("exit %d, want %d", got, code)
