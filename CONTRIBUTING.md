@@ -34,6 +34,12 @@ gitleaks dir --redact .
 
 Formatting should produce no filenames. The Gitleaks commands scan history and the working tree.
 
+The tests in `e2e` start the finished program against a simulated GitHub and
+Forgejo, the live view included, and use none of its Go code. They can test any
+build: `REVDECK_BIN=/path/to/revdeck go test ./e2e`. `-short` leaves out the
+20 second timeout. CI compares the simulation with GitHub and Codeberg every
+week; run `REVDECK_DRIFT=1 go test -run TestSimulation ./e2e` to do it yourself.
+
 ## Reviewing forks
 
 Review changes to workflows and scripts before approving a run.
