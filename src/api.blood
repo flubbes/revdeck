@@ -1,0 +1,179 @@
+/// Read-only HTTP access to one forge API.
+namespace revdeck
+
+priv const RETRY_PAUSES_MS: [i64; 2] = [200, 1000]
+priv const TIMEOUT_MS: u64 = 20_000
+priv const MAX_ANSWER_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_ERROR_BYTES: u64 = 64 * 1024
+priv const MAX_MESSAGE_CHARS: u64 = 200
+/// A rate limit that ends later than this is shown without a time.
+priv const MAX_WAIT_SECONDS: i64 = 366 * 24 * 3600
+
+/// Why a request or a repository failed. Never holds the token.
+@derive(Show)
+pub struct Failure {
+    message: str
+    /// The HTTP status of a refusal.
+    status: u16 = 0
+    /// A proxy reported an outage or the connection broke, so trying again can help.
+    outage: bool = false
+}
+
+pub struct Api { base: str, scheme: str, token: str, headers: Vec<(str, str)> }
+
+pub struct Answer<T> { value: T, link: str }
+
+/// Checks a forge web address. The messages never repeat it because it may contain credentials.
+pub fn check_instance(name: str, address: str) -> std.url.Url fails { Failure } {
+    let url = std.url.parse(address) catch { _ => fail Failure { message: "invalid $name url" } }
+    if url.scheme != "http" && url.scheme != "https" {
+        fail Failure { message: "$name url must use http or https" }
+    }
+    if address.contains("@") || url.query.is_some() || url.fragment.is_some() {
+        fail Failure { message: "$name url must not contain credentials, query or fragment" }
+    }
+    if url.host.is_empty() { fail Failure { message: "$name url has no host" } }
+    if url.scheme == "http" && !is_loopback(url.host) {
+        fail Failure { message: "$name url must use https outside loopback" }
+    }
+    url
+}
+
+priv fn is_loopback(host: str) -> bool {
+    let name: str = std.text.strip_suffix(host, ".") ?? host.clone()
+    if name == "localhost" || name.ends_with(".localhost") || name == "[::1]" { return true }
+    match http.parse_ip(name) { .Some(.V4(addr)) => addr >> 24 == 127, _ => false }
+}
+
+/// The decoded answer to a GET request. A short outage is tried again, a timeout or a refusal is not.
+pub fn Api.get<T: std.Json>(api: Api, path: str, query: str) -> Answer<T>
+    needs { http.Client, std.sys.Clock } fails { Failure }
+{
+    for pause in RETRY_PAUSES_MS {
+        match move (try api.once<T>(path, query)) {
+            .Ok(answer) => return answer
+            .Err(failure) => if !failure.outage { fail failure }
+        }
+        std.sys.Clock.sleep(std.time.millis(pause))
+    }
+    api.once<T>(path, query)?
+}
+
+priv fn Api.once<T: std.Json>(api: Api, path: str, query: str) -> Answer<T>
+    needs { http.Client, std.sys.Clock } fails { Failure }
+{
+    let request = api.request("${api.base}$path$query")?
+    let response = http.Client.execute(request) catch { e => fail unreachable(e, path) }
+    if response.status < 200 || response.status >= 300 { fail api.refusal(response, path) }
+    let value = std.json.decode_bytes<T>(response.bytes()) catch {
+        bad => fail Failure { message: "decode $path: ${bad.format()}" }
+    }
+    Answer { value, link: std.text.join(response.headers.get_all("Link"), ",") }
+}
+
+priv fn Api.request(api: Api, url: str) -> http.ClientRequest fails { Failure } {
+    let request = http.ClientRequest.get(url)
+        .with_max_response_bytes(MAX_ANSWER_BYTES)
+        .with_timeout(http.ClientTimeout { connect_ms: TIMEOUT_MS, headers_ms: TIMEOUT_MS, total_ms: TIMEOUT_MS, idle_ms: TIMEOUT_MS })
+    try {
+        request = (move request).with_header("User-Agent", "revdeck")?
+        for (name, value) in api.headers { request = (move request).with_header(name, value)? }
+        (move request).with_header("Authorization", "${api.scheme} ${api.token}")?
+    } catch { _ => fail Failure { message: "the token contains characters that no HTTP header can hold" } }
+}
+
+priv fn unreachable(error: http.ClientError, path: str) -> Failure {
+    let outage: bool = match error {
+        .Request { kind, .. } => kind is .Connect { .. } | .Transport { .. } | .BodyRead { .. }
+        .Response { .. } => false
+    }
+    // describe() starts with the whole address, which the path already stands for.
+    let text: str = error.describe()
+    let reason: str = match error { .Request { url, .. } | .Response { url, .. } => std.text.strip_prefix(text, "GET $url: ") ?? text }
+    let hint: str = if error is .Request { kind: .Tls { kind: .Handshake, .. }, .. } { " (revdeck needs TLS 1.3)" } else { "" }
+    Failure { message: "GET $path: $reason$hint", outage }
+}
+
+priv fn Api.refusal(api: Api, response: http.ClientResponse, path: str) -> Failure needs { std.sys.Clock } {
+    let status: u16 = response.status
+    let line: str = "$status ${http.reason(status)}"
+    if rate_limit(response) is .Some(limit) {
+        return Failure { message: "API rate limit reached${retry_hint(limit)} (GET $path: $line)", status }
+    }
+    let message: str = "GET $path: $line"
+    let detail: str = api.detail(response)
+    if !detail.is_empty() { message.push(": $detail") }
+    if status == 401 || status == 403 { message.push(" (check token, scopes and instance url)") }
+    Failure { message, status, outage: status >= 502 && status <= 504 }
+}
+
+@derive(Copy)
+priv struct Limit { ends: Option<std.time.Timestamp> }
+
+/// Tells a rate limit apart from missing permissions: GitHub uses 403 for both and marks limits with
+/// Retry-After or an exhausted quota.
+priv fn rate_limit(response: http.ClientResponse) -> Option<Limit> needs { std.sys.Clock } {
+    if response.status != 403 && response.status != 429 { return .None }
+    let now: i64 = std.sys.Clock.wall().ns / 1_000_000_000
+    if number(response, "Retry-After") is .Some(seconds) {
+        if seconds >= 0 { return .Some(Limit { ends: soon(now, seconds) }) }
+    }
+    if response.header("X-RateLimit-Remaining") == .Some("0") {
+        let reset: i64 = number(response, "X-RateLimit-Reset") ?? -1
+        return .Some(Limit { ends: if reset < 0 { .None } else { soon(now, reset - now) } })
+    }
+    if response.status == 429 { .Some(Limit { ends: .None }) } else { .None }
+}
+
+priv fn number(response: http.ClientResponse, name: str) -> Option<i64> {
+    let .Some(text) = response.header(name) else { return .None }
+    .Some(std.num.parse_i64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return .None })
+}
+
+priv fn soon(now: i64, seconds: i64) -> Option<std.time.Timestamp> {
+    if seconds > MAX_WAIT_SECONDS || seconds < -MAX_WAIT_SECONDS { return .None }
+    .Some(std.time.Timestamp { ns: (now + seconds) * 1_000_000_000 })
+}
+
+priv fn retry_hint(limit: Limit) -> str needs { std.sys.Clock } {
+    match limit.ends { .Some(at) => ", retry after ${local_time(at, "%H:%M")}", .None => "" }
+}
+
+/// `at` in the computer's time zone, or in UTC if that is unknown.
+pub fn local_time(at: std.time.Timestamp, format: str) -> str needs { std.sys.Clock } {
+    std.time.format_civil(std.time.local(at) ?? std.time.utc(at), format)
+}
+
+@derive(std.Json)
+struct ErrorBody { message: str = "", error: str = "" }
+
+/// The server's own short explanation. A web page, such as a proxy's login form, is left out: the status
+/// says enough, and a whole page would bury it.
+priv fn Api.detail(api: Api, response: http.ClientResponse) -> str {
+    let body: [u8] = response.bytes()
+    let text: str = std.text.from_utf8_lossy(body[0..std.num.min(body.len, MAX_ERROR_BYTES)])
+    let message: str = ""
+    if (try std.json.decode<ErrorBody>(text)) is .Ok(parsed) {
+        message = clean_message(parsed.message)
+        if message.is_empty() { message = clean_message(parsed.error) }
+    }
+    if message.is_empty() {
+        let start: str = std.text.ascii_lower_str(text.trim())
+        let kind: str = response.header("Content-Type") ?? ""
+        if kind.contains("text/html") || start.starts_with("<!doctype html") || start.starts_with("<html") { return "" }
+        message = clean_message(text)
+    }
+    if !api.token.is_empty() { message = message.replace(api.token, "[redacted]") }
+    shorten(message)
+}
+
+priv fn shorten(message: str) -> str {
+    let count: u64 = 0
+    let end: u64 = 0
+    while end < message.len() && count < MAX_MESSAGE_CHARS {
+        end += 1
+        while !message.is_char_boundary(end) { end += 1 }
+        count += 1
+    }
+    if end == message.len() { message.clone() } else { "${message[0..end]}…" }
+}

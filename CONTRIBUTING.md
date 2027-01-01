@@ -48,6 +48,20 @@ their timing can differ.
 CI runs the black-box tests against the release archive of every platform and
 against a Homebrew installation. The release publishes exactly the archives that passed in its pull request.
 
+### The Blood version
+
+Revdeck is moving from Go to [Blood](https://github.com/anomalyco/blood). The
+new version is in `src` and can show GitHub with `--once` and `--json` so far.
+Releases still contain the Go version. The black-box tests check both versions
+in the same way:
+
+```sh
+blood lint
+blood test
+blood build --release -o dist/revdeck
+REVDECK_BIN=$PWD/dist/revdeck go test -skip '^TestLive|^TestRandomLive|/^forgejo$' ./e2e
+```
+
 ## Reviewing forks
 
 Review changes to workflows and scripts before approving a run.

@@ -1,0 +1,37 @@
+/// revdeck shows the open pull requests of GitHub and Forgejo repositories in the terminal.
+namespace revdeck
+
+pub fn main() fails { std.sys.IoError } {
+    provide {
+        std.sys.Host,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        http.DnsLookup,
+        tls.awslc.Sys,
+        tls.awslc.Live,
+        // check_instance allows http:// only for this computer. Forges may be in the local network.
+        http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
+    } {
+        // On Linux a thread only leaves signals to the watcher if it inherits that, so the main
+        // thread has to ask for it before any other starts.
+        let inherited = std.sys.Signals.open(STOP_SIGNALS.to_vec())?
+        defer std.sys.Signals.close(move inherited)?
+        scope {
+            let watcher = fork { stop_on_signal() }
+            std.sys.Process.exit(run(std.os.args()))
+            watcher.cancel()
+        }
+    }
+}
+
+priv const STOP_SIGNALS: [std.sys.Signal; 2] = [.Int, .Term]
+
+/// Ends the program with status 1, also while it waits for a server.
+priv fn stop_on_signal() needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    try {
+        let signals = std.sys.Signals.open(STOP_SIGNALS.to_vec())?
+        defer std.sys.Signals.close(move signals)?
+        while std.sys.Signals.wait(signals, .None)?.is_none() {}
+        std.sys.Process.exit(1)
+    } catch { e => std.sys.Stdio.eprintln("revdeck: cannot watch for signals: $e") }
+}

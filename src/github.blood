@@ -1,0 +1,162 @@
+/// The few GitHub API calls revdeck needs.
+namespace revdeck
+
+priv const PAGE_SIZE: u64 = 100
+priv const MAX_PAGES: u64 = 200
+
+pub struct GitHub { api: Api }
+
+@derive(std.Json)
+pub struct User { login: str = "" }
+
+@derive(std.Json)
+pub struct Repository {
+    name: str = ""
+    full_name: str = ""
+    owner: Option<User> = .None
+    archived: bool = false
+    empty: bool = false
+    mirror: bool = false
+    has_pull_requests: Option<bool> = .None
+}
+
+@derive(std.Json)
+struct Team { name: str = "", slug: str = "" }
+
+@derive(std.Json)
+struct ListedPull { number: i64, state: str = "" }
+
+@derive(std.Json)
+pub struct Pull {
+    number: i64
+    title: str = ""
+    state: str = ""
+    draft: bool = false
+    html_url: str = ""
+    user: Option<User> = .None
+    assignee: Option<User> = .None
+    assignees: Option<Vec<User>> = .None
+    additions: i64 = 0
+    deletions: i64 = 0
+    changed_files: i64 = 0
+    commits: i64 = 0
+    mergeable: Option<bool> = .None
+    created_at: Option<str> = .None
+    updated_at: Option<str> = .None
+    head: Option<Commit> = .None
+}
+
+@derive(std.Json)
+struct Commit { sha: str = "" }
+
+@derive(std.Json)
+struct ListedReview {
+    id: i64 = 0
+    user: Option<User> = .None
+    state: str = ""
+    commit_id: Option<str> = .None
+    submitted_at: Option<str> = .None
+}
+
+pub fn GitHub.new(address: str, token: str) -> GitHub fails { Failure } {
+    let url = check_instance("github", address)?
+    let base: str = address.clone()
+    while base.ends_with("/") { base = std.text.strip_suffix(base, "/") ?? "" }
+    if url.host == "github.com" && url.port.is_none() {
+        base = "https://api.github.com"
+    } else if !std.text.ascii_lower_str(base).ends_with("/api/v3") {
+        base.push("/api/v3")
+    }
+    GitHub { api: Api {
+        base
+        scheme: "Bearer"
+        token: token.clone()
+        headers: [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")]
+    } }
+}
+
+/// The repositories of an organization, or of a personal account if there is no such organization.
+pub fn GitHub.org_repositories(g: GitHub, org: str) -> Vec<Repository> needs { http.Client, std.sys.Clock } fails { Failure } {
+    match move (try g.pages<Repository>("/orgs/${encode(org)}/repos")) {
+        .Ok(found) => return found
+        .Err(failure) => if failure.status != 404 { fail failure }
+    }
+    if (try g.api.get<User>("/user", "")) is .Ok(viewer) {
+        // Only this list has the private repositories of the token's owner.
+        if std.text.eq_ignore_ascii_case(viewer.value.login, org) { return g.pages<Repository>("/user/repos", "affiliation=owner&")? }
+    }
+    g.pages<Repository>("/users/${encode(org)}/repos")?
+}
+
+/// The repositories of the team with this name or slug.
+pub fn GitHub.team_repositories(g: GitHub, org: str, name: str) -> Vec<Repository> needs { http.Client, std.sys.Clock } fails { Failure } {
+    for team in g.pages<Team>("/orgs/${encode(org)}/teams")? {
+        if std.text.eq_ignore_ascii_case(team.slug, name) || std.text.eq_ignore_ascii_case(team.name, name) {
+            let slug: str = if team.slug.is_empty() { name.clone() } else { team.slug.clone() }
+            return g.pages<Repository>("/orgs/${encode(org)}/teams/${encode(slug)}/repos")?
+        }
+    }
+    fail Failure { message: "team \"$name\" not found in organization \"$org\"" }
+}
+
+/// The numbers of the open pull requests. One that moves to the next page while the list is read is there twice.
+pub fn GitHub.open_pulls(g: GitHub, repository: str) -> Vec<i64> needs { http.Client, std.sys.Clock } fails { Failure } {
+    let seen: Set<i64> = Set.new()
+    for pull in g.pages<ListedPull>("${repository_path(repository)?}/pulls", "state=open&")? {
+        if pull.state.is_empty() || pull.state == "open" { let _ = seen.insert(pull.number) }
+    }
+    seen.items_view().to_vec()
+}
+
+/// The pull request with its reviews, or nothing if it was closed since the list was read.
+pub fn GitHub.item(g: GitHub, repository: str, number: i64) -> Option<Item> needs { http.Client, std.sys.Clock } fails { Failure } {
+    let path: str = "${repository_path(repository)?}/pulls/$number"
+    let pull: Pull = g.api.get<Pull>(path, "")?.value
+    if pull.number != number { fail Failure { message: "unexpected answer for pull request #$number" } }
+    let head: str = match pull.head { .Some(commit) => commit.sha.clone(), .None => "" }
+    let reviews: Vec<Review> = []
+    for review in g.pages<ListedReview>("$path/reviews")? { reviews.push(review.read(head, path)?) }
+    if !pull.state.is_empty() && pull.state != "open" { return .None }
+    .Some(Item.new(repository, pull, reviews, path)?)
+}
+
+priv fn ListedReview.read(r: ListedReview, head: str, path: str) -> Review fails { Failure } {
+    let commit: str = r.commit_id ?? ""
+    Review {
+        login: match r.user {
+            .Some(user) if !trim(user.login).is_empty() => trim(user.login)
+            _ => "review-${r.id}"
+        }
+        verdict: match std.text.ascii_upper_str(r.state.trim()) {
+            "" | "PENDING" => .Pending
+            "APPROVED" if !commit.is_empty() && !head.is_empty() && commit != head => .ApprovedOld
+            "APPROVED" => .Approved
+            "CHANGES_REQUESTED" => .ChangesRequested
+            "DISMISSED" => .Dismissed
+            _ => .Comment
+        }
+        at: timestamp(r.submitted_at, path)?
+    }
+}
+
+priv fn repository_path(repository: str) -> str fails { Failure } {
+    let parts = std.text.splitn(repository, "/", 2)
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+        fail Failure { message: "invalid repository \"$repository\"" }
+    }
+    "/repos/${encode(parts[0])}/${encode(parts[1])}"
+}
+
+/// All items of a list.
+priv fn GitHub.pages<T: std.Json>(g: GitHub, path: str, query: str = "") -> Vec<T> needs { http.Client, std.sys.Clock } fails { Failure } {
+    let all: Vec<T> = []
+    for page in 1u64..=MAX_PAGES {
+        let answer = g.api.get<Option<Vec<T>>>(path, "?${query}per_page=$PAGE_SIZE&page=$page")?
+        let more: bool = answer.link.contains("rel=\"next\"") || answer.link.contains("rel=next")
+        let .Some(items) = answer.value else { fail Failure { message: "unexpected answer without a list for $path" } }
+        if items.is_empty() && more { fail Failure { message: "empty intermediate page for $path" } }
+        all.append_move(move items)
+        if !more { return all }
+    }
+    fail Failure { message: "pagination limit reached for $path" }
+}

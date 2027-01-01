@@ -1,0 +1,247 @@
+/// Runs one command: reads the settings, finds the repositories and prints the board.
+namespace revdeck
+
+/// Release builds replace it.
+pub const VERSION: str = "development"
+
+/// Why the program ends early, with its exit status.
+@derive(Show)
+pub struct Stop { message: str, status: u8 = 1 }
+
+pub fn run(args: Vec<str>) -> u8
+    needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
+{
+    try {
+        command(args)?
+    } catch {
+        Stop { message, status } => { std.sys.Stdio.eprintln("revdeck: $message"); status }
+        Failure { message, .. } => { std.sys.Stdio.eprintln("revdeck: ${clean_message(message)}"); 1 }
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("revdeck: cannot write the output"); 1 }
+    }
+}
+
+priv fn command(args: Vec<str>) -> u8
+    needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
+    fails { Stop, Failure, std.sys.IoError }
+{
+    if args.is_empty() { fail Stop { message: "choose subcommand github|gh or forgejo|fj", status: 2 } }
+    match args[0] {
+        "help" | "-h" | "--help" => { std.sys.Stdio.write_out(HELP)?; return 0 }
+        "version" | "--version" => { std.sys.Stdio.write_out("revdeck $VERSION\n")?; return 0 }
+        "github" | "gh" | "forgejo" | "fj" => {}
+        _ => fail Stop { message: "unknown subcommand (use github|gh or forgejo|fj)", status: 2 }
+    }
+    let options = Options.parse(args.slice(1, args.len())) catch { Misuse { message } => fail Stop { message, status: 2 } }
+    if options.help { std.sys.Stdio.write_out(HELP)?; return 0 }
+    if options.version { std.sys.Stdio.write_out("revdeck $VERSION\n")?; return 0 }
+    if args[0].starts_with("f") { fail Stop { message: "forgejo is not part of the Blood version yet" } }
+
+    let (address, token) = connection(options)?
+    let github = GitHub.new(address, token)?
+    let selection = Selection.new(options)?
+    let repositories: Vec<str> = selection.resolve(github)?
+    if !options.once && !options.json {
+        if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Stop { message: "live view needs a terminal; use --once or --json" } }
+        fail Stop { message: "the live view is not part of the Blood version yet; use --once or --json" }
+    }
+    if repositories.is_empty() { fail Stop { message: "no repositories selected" } }
+
+    let scope: str = selection.scope(repositories)
+    let board = load(github, repositories)
+    let failed: bool = board.errors.len() >= repositories.len()
+    if failed {
+        for e in board.errors { std.sys.Stdio.eprintln("revdeck: ${clean_message("${e.repository}: ${e.message}")}") }
+    }
+    if options.json {
+        std.sys.Stdio.write_out(json(scope, board))?
+    } else {
+        let view_of = View { scope, board, now: std.sys.Clock.wall() }
+        std.sys.Stdio.write_out("${snapshot(view_of, columns(), !options.no_color && color_allowed())}\n")?
+    }
+    if failed { 1 } else { 0 }
+}
+
+priv fn env(name: str) -> str needs { std.sys.Env } {
+    (std.sys.Env.var(name) ?? "").trim()
+}
+
+priv fn without_slash(address: str) -> str {
+    let out: str = address.clone()
+    while out.ends_with("/") { out = std.text.strip_suffix(out, "/") ?? "" }
+    out
+}
+
+/// The web address and the token. A token from the environment belongs to the address from the environment,
+/// so it is never sent to another one.
+priv fn connection(options: Options) -> (str, str) needs { std.sys.Env } fails { Stop } {
+    let bound: str = env("GITHUB_URL")
+    if bound.is_empty() { bound = "https://github.com" }
+    let address: str = options.url.trim()
+    if address.is_empty() { address = bound.clone() }
+    let token: str = options.token.trim()
+    if token.is_empty() {
+        token = env("GH_TOKEN")
+        if token.is_empty() { token = env("GITHUB_TOKEN") }
+        if token.is_empty() { fail Stop { message: "GH_TOKEN (or GITHUB_TOKEN) is required (or pass --token)" } }
+        if without_slash(bound) != without_slash(address) {
+            fail Stop { message: "--url differs from GITHUB_URL; set GITHUB_URL and GH_TOKEN (or GITHUB_TOKEN) together for this instance" }
+        }
+    }
+    (address, token)
+}
+
+/// What to show: all repositories of an organization or a team, and single ones.
+pub struct Selection { org: str, whole_org: bool, team: Option<str>, repos: Vec<str> }
+
+/// Flags replace the environment; there, single repositories win over a team, and a team over the organization.
+pub fn Selection.new(options: Options) -> Selection needs { std.sys.Env } fails { Stop } {
+    let org: str = (options.org ?? "").trim()
+    if org.is_empty() { org = env("GITHUB_ORG") }
+    let s = Selection { org, whole_org: options.org.is_some(), team: options.team.clone(), repos: options.repos.clone() }
+    if !s.whole_org && s.team.is_none() && s.repos.is_empty() {
+        let team: str = env("GITHUB_TEAM")
+        s.repos = split_list(env("GITHUB_REPOS"))
+        if s.repos.is_empty() && !team.is_empty() { s.team = .Some(team) }
+        s.whole_org = s.repos.is_empty() && s.team.is_none()
+    }
+    if s.team is .Some(team) {
+        // A team replaces the whole organization, which then only says where the team is.
+        s.whole_org = false
+        let parts = std.text.splitn(team, "/", 2)
+        let name: str = parts[parts.len() - 1].trim()
+        if parts.len() == 2 { s.org = parts[0].trim() }
+        if !s.org.is_empty() && name.is_empty() { fail Stop { message: "team name is empty" } }
+        s.team = .Some(name)
+    }
+    if s.org.is_empty() && (s.whole_org || s.team.is_some()) {
+        fail Stop { message: "specify --org, --team ORG/NAME or --repo OWNER/NAME" }
+    }
+    s
+}
+
+/// The selected repositories as `owner/name`, each once and sorted.
+priv fn Selection.resolve(s: Selection, g: GitHub) -> Vec<str> needs { http.Client, std.sys.Clock } fails { Failure } {
+    // By name in lower case, because upper and lower case mean the same repository.
+    let found: Map<str, str> = Map.new()
+    let discovered: Vec<Repository> = []
+    if s.whole_org {
+        discovered = g.org_repositories(s.org) catch { f => fail Failure { message: "list repositories of ${s.org}: ${f.message}" } }
+    }
+    if s.team is .Some(team) {
+        discovered = g.team_repositories(s.org, team) catch { f => fail Failure { message: "list team repositories of ${s.org}/$team: ${f.message}" } }
+    }
+    for repository in discovered { if repository.has_board() { add(mut found, repository.full()) } }
+    for given in s.repos {
+        let full: str = if given.contains("/") { given.clone() } else { "${s.org}/$given" }
+        let parts = [part.trim() for part in full.split("/")]
+        if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+            fail Failure { message: "invalid repository \"$given\" (expected owner/name)" }
+        }
+        add(mut found, "${parts[0]}/${parts[1]}")
+    }
+    let keys: Vec<str> = found.keys_view().to_vec()
+    keys.sort()
+    [found.lookup(key) ?? "" for key in keys]
+}
+
+priv fn add(mut found: Map<str, str>, name: str) {
+    let key: str = std.text.lower(name)
+    if !name.is_empty() && !found.contains(key) { found.insert(key, name.clone()) }
+}
+
+/// The title of the board.
+pub fn Selection.scope(s: Selection, repositories: Vec<str>) -> str {
+    let count: u64 = repositories.len()
+    let repos: str = if count == 1 { "1 Repo" } else { "$count Repos" }
+    if s.repos.is_empty() {
+        return match s.team { .Some(team) => "${s.org}/$team · $repos", .None => "${s.org} · $repos" }
+    }
+    if count == 1 { repositories[0].clone() } else { "$count Repositories" }
+}
+
+/// Whether the repository can have open pull requests.
+priv fn Repository.has_board(r: Repository) -> bool {
+    !r.archived && !r.empty && !r.mirror && r.has_pull_requests != .Some(false)
+}
+
+priv fn Repository.full(r: Repository) -> str {
+    if !r.full_name.is_empty() { return r.full_name.clone() }
+    match r.owner { .Some(o) if !o.login.is_empty() => "${o.login}/${r.name}", _ => r.name.clone() }
+}
+
+priv fn columns() -> u64 needs { std.os.Libc } {
+    let size = std.os.term_winsize(1) catch { std.os.Errno { .. } => return 120 }
+    if size.cols == 0 { 120 } else { size.cols.to_u64() }
+}
+
+priv fn color_allowed() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    (std.sys.Env.var("NO_COLOR") ?? "").is_empty() && std.sys.Env.var("TERM") != .Some("dumb") && std.sys.Stdio.is_tty(1)
+}
+
+@derive(std.Json)
+struct JsonItem {
+    stale_approval: bool
+    changes_requested: bool
+    repository: str
+    number: i64
+    title: str
+    url: str
+    author: str
+    state: str
+    assigned: bool
+    reviewed: bool
+    approved: bool
+    draft: bool
+    @std.Json(omit_empty) mergeable: Option<bool>
+    additions: i64
+    deletions: i64
+    lines_changed: i64
+    changed_files: i64
+    commits: i64
+    assignees: Vec<str>
+    reviewers: Vec<str>
+    approvers: Vec<str>
+    created_at: str
+    updated_at: str
+}
+
+@derive(std.Json)
+struct JsonError { repository: str, error: str }
+
+@derive(std.Json)
+struct JsonBoard { scope: str, fetched_at: str, items: Vec<JsonItem>, errors: Vec<JsonError> }
+
+/// The output of `--json`, which scripts rely on.
+pub fn json(scope: str, board: Board) -> str {
+    let out = JsonBoard {
+        scope: scope.clone()
+        fetched_at: std.time.format_rfc3339(board.fetched_at)
+        items: [JsonItem {
+            stale_approval: i.stale_approval
+            changes_requested: i.changes_requested
+            repository: i.repository.clone()
+            number: i.number
+            title: i.title.clone()
+            url: i.url.clone()
+            author: i.author.clone()
+            state: i.state().name()
+            assigned: !i.assignees.is_empty()
+            reviewed: !i.reviewers.is_empty()
+            approved: i.approved()
+            draft: i.draft
+            mergeable: i.mergeable
+            additions: i.additions
+            deletions: i.deletions
+            lines_changed: i.lines_changed()
+            changed_files: i.changed_files
+            commits: i.commits
+            assignees: i.assignees.clone()
+            reviewers: i.reviewers.clone()
+            approvers: i.approvers.clone()
+            created_at: i.created.clone()
+            updated_at: i.updated.clone()
+        } for i in board.items]
+        errors: [JsonError { repository: e.repository.clone(), error: e.message.clone() } for e in board.errors]
+    }
+    "${std.json.encode_pretty_with(out, .{})}\n"
+}

@@ -123,6 +123,61 @@ jobs:
           REVDECK_RANDOM_TIME: ${{ github.event_name == 'schedule' && '15m' || '1m' }}
         run: go test -race -count=1 -timeout 40m -v -run '^TestRandom' ./e2e
 
+  # The Blood version, which will replace the Go one. The same black-box tests
+  # run against it, without the parts it does not have yet: Forgejo and the live view.
+  blood:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_CPU: generic # Blood targets AVX2 by default
+      REVDECK_BIN: ${{ github.workspace }}/dist/revdeck
+      NOT_YET: ^TestLive|^TestRandomLive|/^forgejo$
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # A new version also needs the toolchain line in package.blood and `blood pkg lock`.
+      - name: Install Blood
+        shell: bash
+        run: |
+          version=0.0.30
+          archive="blood-$version-linux-x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
+          echo "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Check, test and build
+        run: |
+          blood pkg fetch
+          blood lint
+          blood test --frozen
+          mkdir -p dist
+          blood build --release --frozen -o "$REVDECK_BIN"
+
+      - name: Run the black-box tests
+        run: go test -count=1 -skip "$NOT_YET|^TestRandom" ./e2e
+
+      - name: Test with random answers
+        env:
+          REVDECK_RANDOM_TIME: ${{ github.event_name == 'schedule' && '5m' || '1m' }}
+        run: go test -count=1 -v -run '^TestRandom' -skip "$NOT_YET" ./e2e
+
+      - name: Read a repository from the real GitHub
+        if: github.event_name == 'schedule'
+        env:
+          REVDECK_DRIFT: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go test -count=1 -run '^TestRealGitHub$' -v ./e2e
+
   artifacts:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     uses: ./.github/workflows/artifacts.yml
@@ -194,7 +249,7 @@ jobs:
   # The one required check: it fails unless everything above passed.
   verify:
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [secret-scan, checks, random, artifacts, homebrew, codeql]
+    needs: [secret-scan, checks, random, blood, artifacts, homebrew, codeql]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

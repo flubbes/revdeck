@@ -1,0 +1,90 @@
+/// Text from servers, made safe and short enough for a terminal.
+namespace revdeck
+
+/// Control and invisible formatting characters, which could rewrite what the terminal shows.
+priv fn is_unsafe(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c <= 0x9f) || is_format(c)
+}
+
+/// The Unicode category Cf.
+priv fn is_format(c: u32) -> bool {
+    match c {
+        0xad | 0x61c | 0x6dd | 0x70f | 0x890 | 0x891 | 0x8e2 | 0x180e | 0xfeff | 0x110bd | 0x110cd | 0xe0001 => true
+        _ => (c >= 0x600 && c <= 0x605) || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e)
+            || (c >= 0x2060 && c <= 0x2064) || (c >= 0x2066 && c <= 0x206f) || (c >= 0xfff9 && c <= 0xfffb)
+            || (c >= 0x13430 && c <= 0x1343f) || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a)
+            || (c >= 0xe0020 && c <= 0xe007f)
+    }
+}
+
+/// One line for an error message: every control character and run of spaces becomes one space.
+pub fn clean_message(message: str) -> str {
+    let out: str = ""
+    for c in message.chars() {
+        if is_unsafe(c) || std.text.is_whitespace(c) { out.push(" ") } else { std.text.push_char(mut out, c) }
+    }
+    std.text.join(std.text.split_whitespace(out), " ")
+}
+
+/// One line for a table cell: line breaks become spaces, other control characters vanish.
+pub fn clean_text(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        let code: u32 = c
+        if code == 9 || code == 10 || code == 13 {
+            out.push(" ")
+        } else if !is_unsafe(code) {
+            std.text.push_char(mut out, c)
+        }
+    }
+    trim(out)
+}
+
+/// `text` without spaces of any script at both ends; `str.trim` only knows ASCII.
+pub fn trim(text: str) -> str {
+    let start: u64 = text.len()
+    let end: u64 = 0
+    let at: u64 = 0
+    for c in text.chars() {
+        let next: u64 = at + 1
+        while !text.is_char_boundary(next) { next += 1 }
+        if !std.text.is_whitespace(c) {
+            start = std.num.min(start, at)
+            end = next
+        }
+        at = next
+    }
+    if end == 0 { "" } else { text[start..end].clone() }
+}
+
+/// `text` cut to `width` terminal columns, ending in "…" when something is missing.
+pub fn truncate(text: str, width: u64) -> str {
+    if std.text.str_width(text) <= width { return text.clone() }
+    if width == 0 { return "" }
+    let used: u64 = 0
+    let end: u64 = 0
+    while end < text.len() {
+        let next: u64 = std.text.next_grapheme(text, end)
+        used += std.text.grapheme_width(text[end..next])
+        if used > width - 1 { break }
+        end = next
+    }
+    "${text[0..end]}…"
+}
+
+@derive(Copy)
+pub enum Side { Left, Right }
+
+/// `text` in exactly `width` columns.
+pub fn pad(text: str, width: u64, side: Side) -> str {
+    let shown: str = truncate(text, width)
+    let gap: str = std.text.repeat(" ", width - std.num.min(width, std.text.str_width(shown)))
+    match side { .Left => "$shown$gap", .Right => "$gap$shown" }
+}
+
+/// `text` as one segment of a URL path or a query value.
+pub fn encode(text: str) -> str {
+    let out: str = ""
+    std.url.encode_component(mut out, text)
+    out
+}
