@@ -155,10 +155,46 @@ jobs:
           brew test local/revdeck/revdeck
           REVDECK_BIN="$(brew --prefix)/bin/revdeck" go test -count=1 -short ./e2e
 
+  # Security scan. Its results appear under Security > Code scanning.
+  codeql:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: codeql ${{ matrix.language }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: actions, build-mode: none }
+          - { language: go, build-mode: autobuild }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.language == 'go'
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: github/codeql-action/init@85fbd84f16fa50e45d9220231f4d97196476e3bf # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - uses: github/codeql-action/analyze@85fbd84f16fa50e45d9220231f4d97196476e3bf # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+
   # The one required check: it fails unless everything above passed.
   verify:
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [secret-scan, checks, random, artifacts, homebrew]
+    needs: [secret-scan, checks, random, artifacts, homebrew, codeql]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
