@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -289,32 +291,33 @@ func hang(_ http.ResponseWriter, r *http.Request) bool {
 }
 
 func TestSignalStopsWaitingProgram(t *testing.T) {
-	t.Parallel()
-	f := newForge(t, "forgejo")
-	f.hook = hang
-	cmd := exec.Command(binary, "forgejo", "--json", "--repo", "acorn/alpha")
-	box := newSandbox(t, f)
-	box.ready()
-	cmd.Env = box.env
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the first request", func() bool { return f.count("") > 0 })
-	_ = cmd.Process.Signal(syscall.SIGTERM)
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		if cmd.ProcessState.ExitCode() != 1 {
-			t.Errorf("exit %d, want 1", cmd.ProcessState.ExitCode())
+	bothForges(t, func(t *testing.T, kind string) {
+		f := newForge(t, kind)
+		f.hook = hang
+		cmd := exec.Command(binary, kind, "--json", "--repo", "acorn/alpha")
+		box := newSandbox(t, f)
+		box.ready()
+		cmd.Env = box.env
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		_ = cmd.Process.Kill()
-		t.Error("still running 5 seconds after SIGTERM")
-	}
+		eventually(t, "the first request", func() bool { return f.count("") > 0 })
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+			if cmd.ProcessState.ExitCode() != 1 {
+				t.Errorf("exit %d, want 1", cmd.ProcessState.ExitCode())
+			}
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Error("still running 5 seconds after SIGTERM")
+		}
+	})
 }
 
 func TestRedirectNeverCarriesTheTokenAway(t *testing.T) {
@@ -329,6 +332,21 @@ func TestRedirectNeverCarriesTheTokenAway(t *testing.T) {
 		}
 		_, result := runJSON(t, f, "--repo", "acorn/alpha")
 		if result.code != 1 || visits.Load() != 0 {
+			t.Errorf("%d visits, %+v", visits.Load(), result)
+		}
+	})
+}
+
+// Without a certificate that the computer trusts, the token must stay here.
+func TestUntrustedCertificateIsRefused(t *testing.T) {
+	bothForges(t, func(t *testing.T, kind string) {
+		var visits atomic.Int32
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { visits.Add(1) }))
+		server.Config.ErrorLog = log.New(io.Discard, "", 0)
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		result := run(t, newSandbox(t, nil), kind, "--json", "--repo", "acorn/alpha", "--url", server.URL, "--token", token)
+		if result.code != 1 || visits.Load() != 0 || !strings.Contains(result.stderr, "acorn/alpha") {
 			t.Errorf("%d visits, %+v", visits.Load(), result)
 		}
 	})
@@ -406,32 +424,100 @@ func TestTitlesCannotControlTheTerminal(t *testing.T) {
 }
 
 func TestMisuseSendsNoRequest(t *testing.T) {
+	bothForges(t, func(t *testing.T, kind string) {
+		f := newForge(t, kind)
+		prefix := strings.ToUpper(kind)
+		tests := []struct {
+			args []string
+			env  []string
+			code int
+			want string
+		}{
+			{[]string{"--repo", "a/b"}, nil, 1, "needs a terminal"},
+			{[]string{"--json"}, nil, 1, "specify --org"},
+			{[]string{"--json", "--org", ""}, nil, 1, "specify --org"},
+			{[]string{"--json", "--team", "bots"}, nil, 1, "specify --org"},
+			{[]string{"--json", "--team", "acorn/"}, nil, 1, "team name is empty"},
+			{[]string{"--json", "--repo", "a/b/c"}, nil, 1, "invalid repository"},
+			{[]string{"--json", "--repo", "b"}, nil, 1, "invalid repository"},
+			{[]string{"--json", "--repo", "a/b", "--interval", "0s"}, nil, 2, "interval must be greater"},
+			{[]string{"--json", "--repo", "a/b", "--interval=-1m30s"}, nil, 2, "interval must be greater"},
+			{[]string{"--json", "--repo", "a/b", "--interval", "soon"}, nil, 2, "-interval"},
+			{[]string{"--json", "--repo"}, nil, 2, "flag needs an argument: -repo"},
+			{[]string{"--json=maybe", "--repo", "a/b"}, nil, 2, "-json"},
+			{[]string{"--nonsense"}, nil, 2, "flag provided but not defined: -nonsense"},
+			{[]string{"--json", "extra"}, nil, 2, "unexpected positional argument"},
+			{[]string{"--json", "--", "extra"}, nil, 2, "unexpected positional argument"},
+			{[]string{"--json", "--repo", "a/b", "--url", "https://other.test"}, nil, 1, "--url differs"},
+			{[]string{"--json", "--repo", "a/b"}, []string{prefix + "_TOKEN= "}, 1, "_TOKEN"},
+			{[]string{"--json", "--repo", "a/b"}, []string{prefix + "_URL=http://forge.test"}, 1, "must use https"},
+			{[]string{"--json", "--repo", "a/b"}, []string{prefix + "_URL=http://127.0.0.1.forge.test"}, 1, "must use https"},
+			{[]string{"--json", "--repo", "a/b"}, []string{prefix + "_URL=ftp://forge.test"}, 1, "must use http or https"},
+			{[]string{"--json", "--repo", "a/b"}, []string{prefix + "_URL=https://me:secret@forge.test"}, 1, "must not contain credentials"},
+			{[]string{"--json", "--repo", "a/b"}, []string{prefix + "_URL=https://forge.test/?secret"}, 1, "must not contain credentials"},
+		}
+		for _, test := range tests {
+			result := run(t, newSandbox(t, f, test.env...), append([]string{kind}, test.args...)...)
+			if result.code != test.code || !strings.Contains(result.stderr, test.want) || strings.Contains(result.stderr, "secret") || result.stdout != "" {
+				t.Errorf("%v %v: %+v", test.args, test.env, result)
+			}
+		}
+		if f.count("") > 0 {
+			t.Errorf("requests: %v", f.requests)
+		}
+	})
+}
+
+func TestHelpAndVersion(t *testing.T) {
 	t.Parallel()
-	f := newForge(t, "forgejo")
+	box := newSandbox(t, nil)
+	help := run(t, box, "--help").stdout
+	for _, want := range []string{"revdeck github", "revdeck forgejo", "--repo", "--json", "GITHUB_REPOS", "FORGEJO_REPOS"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the help does not mention %s", want)
+		}
+	}
 	tests := []struct {
 		args []string
-		env  []string
 		code int
 		want string
 	}{
-		{[]string{"forgejo", "--repo", "a/b"}, nil, 1, "needs a terminal"},
-		{[]string{"forgejo", "--json"}, nil, 1, "specify --org"},
-		{[]string{"forgejo", "--json", "--repo", "a/b/c"}, nil, 1, "invalid repository"},
-		{[]string{"forgejo", "--json", "--repo", "a/b", "--interval", "0s"}, nil, 2, "interval"},
-		{[]string{"forgejo", "--json", "--repo", "a/b", "--url", "https://other.test"}, nil, 1, "--url differs"},
-		{[]string{"forgejo", "--json", "--repo", "a/b"}, []string{"FORGEJO_TOKEN="}, 1, "FORGEJO_TOKEN is required"},
-		{[]string{"forgejo", "--json", "--repo", "a/b"}, []string{"FORGEJO_URL=http://forge.test"}, 1, "must use https"},
-		{[]string{"forgejo", "--json", "--repo", "a/b"}, []string{"FORGEJO_URL=https://me:secret@forge.test"}, 1, "must not contain credentials"},
+		{[]string{"help"}, 0, help}, {[]string{"-h"}, 0, help}, {[]string{"github", "--help"}, 0, help}, {[]string{"fj", "-h"}, 0, help},
+		{[]string{"--version"}, 0, "revdeck "}, {[]string{"version"}, 0, "revdeck "}, {[]string{"gh", "--version"}, 0, "revdeck "}, {[]string{"forgejo", "-version"}, 0, "revdeck "},
+		{nil, 2, "choose subcommand"}, {[]string{"gitlab"}, 2, "unknown subcommand"}, {[]string{""}, 2, "unknown subcommand"},
 	}
 	for _, test := range tests {
-		result := run(t, newSandbox(t, f, test.env...), test.args...)
-		if result.code != test.code || !strings.Contains(result.stderr, test.want) || strings.Contains(result.stderr, "secret") {
-			t.Errorf("%v %v: %+v", test.args, test.env, result)
+		if result := run(t, box, test.args...); result.code != test.code || !strings.Contains(result.stdout+result.stderr, test.want) {
+			t.Errorf("%v: %+v", test.args, result)
 		}
 	}
-	if f.count("") > 0 {
-		t.Errorf("requests: %v", f.requests)
-	}
+}
+
+// Flags replace the environment; there, repositories win over a team and a team over the organization.
+func TestSelectionFromTheEnvironment(t *testing.T) {
+	bothForges(t, func(t *testing.T, kind string) {
+		f := newForge(t, kind, &repo{name: "acorn/alpha"}, &repo{name: "acorn/beta"}, &repo{name: "other/one"})
+		f.teams = map[string][]string{"Bots": {"acorn/beta"}}
+		prefix := strings.ToUpper(kind)
+		org, team, repos := prefix+"_ORG=acorn", prefix+"_TEAM=Bots", prefix+"_REPOS= alpha, other/one ,"
+		for _, test := range []struct {
+			env, args []string
+			scope     string
+		}{
+			{[]string{org}, nil, "acorn · 2 Repos"},
+			{[]string{org, team}, nil, "acorn/Bots · 1 Repo"},
+			{[]string{org, team, repos}, nil, "2 Repositories"},
+			{[]string{org, team, repos}, []string{"--repo", "beta"}, "acorn/beta"},
+			{[]string{org, team, repos}, []string{"--team", "bots"}, "acorn/bots · 1 Repo"},
+			{[]string{team, repos}, []string{"--org", "acorn"}, "acorn · 2 Repos"},
+			{[]string{org}, []string{"--repo", "Other/One,other/one", "--repo", "acorn/alpha"}, "2 Repositories"},
+		} {
+			result := run(t, newSandbox(t, f, test.env...), append([]string{kind, "--json"}, test.args...)...)
+			if result.code != 0 || !strings.Contains(result.stdout, fmt.Sprintf("%q", test.scope)) {
+				t.Errorf("%v %v, want scope %q: %+v", test.env, test.args, test.scope, result)
+			}
+		}
+	})
 }
 
 func eventually(t *testing.T, what string, done func() bool) {

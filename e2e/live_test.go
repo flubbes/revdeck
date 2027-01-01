@@ -457,20 +457,22 @@ func TestLiveMissingDesktopTools(t *testing.T) {
 }
 
 func TestSnapshotFitsTheTerminal(t *testing.T) {
-	for name, env := range map[string]string{"colored": "", "monochrome": "NO_COLOR=1"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			_, box := liveForge(t, "forgejo", numbered(2)...)
-			box.env = append(box.env, env)
-			term := startLive(t, box, 70, 20, "forgejo", "--once", "--repo", "acorn/alpha")
-			term.waitExit(0)
-			top, _, _ := strings.Cut(term.text(), "\n")
-			if !strings.HasPrefix(top, "╭") || !strings.HasSuffix(top, "╮") || len([]rune(top)) != 70 {
-				t.Errorf("the snapshot does not fill 70 columns:\n%s", term.text())
-			}
-			if got := colored.MatchString(term.output()); got != (env == "") {
-				t.Errorf("colors %v with %q", got, env)
-			}
-		})
-	}
+	bothForges(t, func(t *testing.T, kind string) {
+		for name, env := range map[string]string{"colored": "", "monochrome": "NO_COLOR=1", "dumb": "TERM=dumb"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				_, box := liveForge(t, kind, numbered(2)...)
+				box.env = append(box.env, env)
+				term := startLive(t, box, 70, 20, kind, "--once", "--repo", "acorn/alpha")
+				term.waitExit(0)
+				top, _, _ := strings.Cut(term.text(), "\n")
+				if !strings.HasPrefix(top, "╭") || !strings.HasSuffix(top, "╮") || len([]rune(top)) != 70 {
+					t.Errorf("the snapshot does not fill 70 columns:\n%s", term.text())
+				}
+				if got := colored.MatchString(term.output()); got != (env == "") {
+					t.Errorf("colors %v with %q", got, env)
+				}
+			})
+		}
+	})
 }
