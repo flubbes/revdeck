@@ -1,0 +1,300 @@
+/// Draws the board as lines of styled text.
+namespace revdeck
+
+@derive(Copy, Eq)
+pub enum Style { Plain, Bold, Coral, Amber, Cyan, Green, Red, Added, Removed, Muted, Line }
+
+/// The terminal codes that turn `s` on, as true colors.
+priv fn Style.codes(s: Style) -> str {
+    match s {
+        .Plain => ""
+        .Bold => "1"
+        .Coral => "1;38;2;255;122;89"
+        .Amber => "1;38;2;229;192;123"
+        .Cyan => "1;38;2;121;199;197"
+        .Green => "1;38;2;132;193;134"
+        .Red => "1;38;2;212;122;122"
+        .Added => "38;2;132;193;134"
+        .Removed => "38;2;212;122;122"
+        .Muted => "38;2;138;143;152"
+        .Line => "38;2;121;199;197"
+    }
+}
+
+pub struct Span { text: str, style: Style }
+
+priv fn span(text: str, style: Style = .Plain) -> Span { Span { text: text.clone(), style } }
+
+/// The spans in exactly `width` columns.
+priv fn fit(spans: Vec<Span>, width: u64) -> Vec<Span> {
+    let total: u64 = 0
+    for s in spans { total += std.text.str_width(s.text) }
+    let out: Vec<Span> = []
+    let left: u64 = width
+    for s in spans {
+        let wide: u64 = std.text.str_width(s.text)
+        // The "…" of a cut line belongs to the span that crosses the edge.
+        if total > width && wide >= left {
+            out.push(span(pad(if wide == left { "${s.text} " } else { s.text.clone() }, left, .Left), s.style))
+            return out
+        }
+        out.push(span(s.text, s.style))
+        left -= wide
+    }
+    if left > 0 { out.push(span(std.text.repeat(" ", left))) }
+    out
+}
+
+/// One line of output. Without `color` it has no terminal codes at all.
+pub fn paint(spans: Vec<Span>, color: bool) -> str {
+    let out: str = ""
+    for s in spans {
+        if !color || s.style == .Plain || s.text.is_empty() {
+            out.push(s.text)
+        } else {
+            out.push("\u{1b}[${s.style.codes()}m${s.text}\u{1b}[m")
+        }
+    }
+    out
+}
+
+/// What the board shows besides the pull requests.
+pub struct View { scope: str, board: Board, now: std.time.Timestamp }
+
+priv const MIN_WIDTH: u64 = 20
+
+/// The whole board as plain lines, for `--once`.
+pub fn snapshot(view_of: View, columns: u64, color: bool) -> str needs { std.sys.Clock } {
+    let board: view Board = view_of.board
+    let width: u64 = std.num.max(columns, MIN_WIDTH)
+    let layout = Layout.new(board.items, width, view_of.now)
+    let lines: Vec<Vec<Span>> = [
+        top_border(view_of, width)
+        framed(layout.header(), width)
+        [span("├${std.text.repeat("─", width - 2)}┤", .Line)]
+    ]
+    if !board.errors.is_empty() { lines.push(message(error_text(board.errors), .Amber, width)) }
+    if board.items.is_empty() {
+        let text: str = if board.errors.is_empty() { "No open pull requests." } else { "No pull requests loaded." }
+        lines.push(message(text, .Muted, width))
+    }
+    for item in board.items { lines.push(framed(layout.row(item, view_of.now), width)) }
+    lines.push([span("╰${std.text.repeat("─", width - 2)}╯", .Line)])
+    std.text.join([paint(line, color) for line in lines], "\n")
+}
+
+priv fn message(text: str, style: Style, width: u64) -> Vec<Span> {
+    framed([span(pad(text, width - 4, .Left), style)], width)
+}
+
+priv fn framed(spans: Vec<Span>, width: u64) -> Vec<Span> {
+    let out: Vec<Span> = [span("│", .Line), span(" ")]
+    out.append_move(fit(spans, width - 4))
+    out.push(span(" "))
+    out.push(span("│", .Line))
+    out
+}
+
+priv fn top_border(view_of: View, width: u64) -> Vec<Span> needs { std.sys.Clock } {
+    let inside: u64 = width - 2
+    let name: u64 = std.text.str_width("─ revdeck ")
+    let info: str = "${view_of.board.items.len()} open · updated ${local_time(view_of.board.fetched_at, "%H:%M:%S")}"
+    info = truncate(info, inside - name - 4)
+    // One space before the info, " ─" after it and at least one "─" between both sides.
+    let used: u64 = name + std.text.str_width(info) + 4
+    let scope: str = clean_text(view_of.scope)
+    let out: Vec<Span> = [span("╭", .Line), span("─ ", .Line), span("revdeck", .Bold)]
+    if !scope.is_empty() && inside >= used + 6 {
+        // "· " before the scope and a space after it.
+        scope = truncate(scope, inside - used - 3)
+        used += std.text.str_width(scope) + 3
+        out.push(span(" · ", .Line))
+        out.push(span(scope, .Bold))
+    }
+    out.push(span(" "))
+    out.push(span(std.text.repeat("─", inside + 1 - used), .Line))
+    out.push(span(" "))
+    out.push(span(info, .Muted))
+    out.push(span(" ─", .Line))
+    out.push(span("╮", .Line))
+    out
+}
+
+priv fn error_text(errors: Vec<RepositoryError>) -> str {
+    let noun: str = if errors.len() == 1 { "error" } else { "errors" }
+    let more: str = if errors.len() == 1 { "" } else { " (+${errors.len() - 1} more)" }
+    "⚠ ${errors.len()} $noun · ${clean_text(errors[0].repository)}: ${clean_text(errors[0].message)}$more"
+}
+
+priv const SPINNER: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+/// The status column: an icon and a word.
+priv fn status(item: Item, frame: u64) -> (str, str, Style) {
+    let assigned: bool = !item.assignees.is_empty()
+    let spinner: str = SPINNER[frame % 10].clone()
+    if item.changes_requested { return (if assigned { spinner } else { "✗" }, "changes", .Red) }
+    if item.stale_approval && !item.approved() { return (if assigned { spinner } else { "↻" }, "re-review", .Amber) }
+    match item.state() {
+        .ApprovedInReview => (spinner, "approved", .Green)
+        .Approved => ("✓", "approved", .Green)
+        .InReviewNew | .InReviewReviewed => (spinner, "in review", .Cyan)
+        .Reviewed => ("◐", "reviewed", .Amber)
+        .New => ("●", "new", .Coral)
+    }
+}
+
+/// Who has to act next, or who acted last.
+priv fn who(item: Item) -> Span {
+    let author: str = clean_text(item.author)
+    if !item.assignees.is_empty() { return span("→ ${logins(item.assignees)}", .Cyan) }
+    if item.approved() { return span("✓ ${logins(item.approvers)}", .Green) }
+    if !item.reviewers.is_empty() { return span(logins(item.reviewers), .Amber) }
+    span(if author.is_empty() { "" } else { "@$author" }, .Muted)
+}
+
+/// At most two names.
+priv fn logins(names: Vec<str>) -> str {
+    let all: Vec<str> = []
+    for name in names {
+        let clean: str = clean_text(name)
+        if !clean.is_empty() { all.push("@$clean") }
+    }
+    if all.len() <= 2 { return std.text.join(all, ", ") }
+    "${all[0]}, ${all[1]} +${all.len() - 2}"
+}
+
+priv fn age(item: Item, now: std.time.Timestamp) -> str {
+    let .Some(updated) = item.updated_at else { return "-" }
+    let seconds: i64 = now.ns / 1_000_000_000 - updated.ns / 1_000_000_000
+    if seconds < 60 { return "now" }
+    let minutes: i64 = seconds / 60
+    if minutes < 60 { return "${minutes}m" }
+    if minutes < 24 * 60 { return "${minutes / 60}h" }
+    "${minutes / 60 / 24}d"
+}
+
+/// The columns and their widths. A width of 0 hides a column.
+priv struct Layout {
+    show_owner: bool
+    status: u64
+    repo: u64
+    pr: u64
+    title: u64
+    add: u64
+    del: u64
+    lines: u64
+    commits: u64
+    who: u64
+    age: u64
+}
+
+priv const MIN_TITLE: u64 = 20
+
+priv fn Layout.new(items: Vec<Item>, width: u64, now: std.time.Timestamp) -> Layout {
+    let owners: Set<str> = Set.new()
+    for item in items { let _ = owners.insert(owner(item.repository)) }
+    let l = Layout {
+        show_owner: owners.len() > 1
+        status: 11, repo: 6, pr: 2, title: 0, add: 3, del: 3, lines: 5, commits: 7, who: 3, age: 5
+    }
+    for item in items {
+        l.repo = widest(l.repo, l.repository(item))
+        l.pr = widest(l.pr, "#${item.number}")
+        l.add = widest(l.add, "+${item.additions}")
+        l.del = widest(l.del, "−${item.deletions}")
+        l.lines = widest(l.lines, "${item.lines_changed()}")
+        l.commits = widest(l.commits, "${item.commits}")
+        l.who = widest(l.who, who(item).text)
+        l.age = widest(l.age, age(item, now))
+    }
+    l.repo = std.num.min(l.repo, 24)
+    l.who = std.num.min(l.who, 18)
+    l.age = std.num.min(l.age, 6)
+
+    // All columns but the title, who and age, with a gap after each. Narrow terminals leave nothing for the title.
+    let fixed: u64 = l.status + l.repo + l.pr + l.add + l.del + l.lines + l.commits + 7
+    let title: i64 = (width - 4).to_i64() - fixed.to_i64()
+    let people: i64 = (l.who + l.age + 2).to_i64()
+    if title - people >= 22 {
+        l.title = (title - people).to_u64()
+        return l
+    }
+    l.who = 0
+    l.age = 0
+    if title < 10 {
+        title += (l.add + l.del + 2).to_i64()
+        l.add = 0
+        l.del = 0
+        if title < 6 {
+            title += l.status.to_i64() - 1
+            l.status = 1
+        }
+    }
+    if title < MIN_TITLE.to_i64() {
+        let shrink: i64 = std.num.min(MIN_TITLE.to_i64() - title, l.repo.to_i64() - 4)
+        l.repo -= shrink.to_u64()
+        title += shrink
+    }
+    l.title = std.num.max(title, 1).to_u64()
+    l
+}
+
+priv fn widest(width: u64, text: str) -> u64 { std.num.max(width, std.text.str_width(text)) }
+
+priv fn owner(repository: str) -> str {
+    let parts = std.text.splitn(repository, "/", 2)
+    if parts.len() == 2 { parts[0].clone() } else { "" }
+}
+
+/// The repository name, with its owner only if the board shows several owners.
+priv fn Layout.repository(l: Layout, item: Item) -> str {
+    let owner: str = owner(item.repository)
+    clean_text(if l.show_owner || owner.is_empty() { item.repository.clone() } else { item.repository[owner.len() + 1..item.repository.len()].clone() })
+}
+
+priv fn Layout.header(l: Layout) -> Vec<Span> {
+    l.cells([
+        span("STATUS", .Cyan), span("REPO", .Cyan), span("PR", .Cyan), span("TITLE", .Cyan), span("ADD", .Cyan), span("DEL", .Cyan)
+        span("LINES", .Cyan), span("COMMITS", .Cyan), span("WHO", .Cyan), span("AGE", .Cyan)
+    ], [])
+}
+
+priv fn Layout.row(l: Layout, item: Item, now: std.time.Timestamp) -> Vec<Span> {
+    let (icon, word, color) = status(item, 0)
+    let marks: Vec<Span> = []
+    if item.draft { marks.push(span("[draft] ", .Amber)) }
+    if item.mergeable == .Some(false) { marks.push(span("[conflict] ", .Red)) }
+    let title: str = clean_text(item.title)
+    l.cells([
+        span(if l.status == 1 { icon } else { "$icon $word" }, color)
+        span(l.repository(item), .Bold)
+        span("#${item.number}", .Muted)
+        span(if title.is_empty() { "(no title)" } else { title })
+        span("+${item.additions}", .Added)
+        span("−${item.deletions}", .Removed)
+        span("${item.lines_changed()}")
+        span("${item.commits}")
+        who(item)
+        span(age(item, now), .Muted)
+    ], marks)
+}
+
+/// The ten cells in their columns, with `marks` before the title.
+priv fn Layout.cells(l: Layout, cells: Vec<Span>, marks: Vec<Span>) -> Vec<Span> {
+    let widths: [u64; 10] = [l.status, l.repo, l.pr, l.title, l.add, l.del, l.lines, l.commits, l.who, l.age]
+    let out: Vec<Span> = []
+    for column in 0u64..10 {
+        if widths[column] == 0 { continue }
+        if column > 0 { out.push(span(" ")) }
+        if column == 3 && !marks.is_empty() {
+            let title: Vec<Span> = [span(m.text, m.style) for m in marks]
+            title.push(span(cells[column].text))
+            out.append_move(fit(title, l.title))
+            continue
+        }
+        // Numbers are on the right.
+        let side: Side = if column == 2 || (column >= 4 && column <= 7) { .Right } else { .Left }
+        out.push(span(pad(cells[column].text, widths[column], side), cells[column].style))
+    }
+    out
+}

@@ -1,0 +1,159 @@
+/// The command line.
+namespace revdeck
+
+pub struct Options {
+    url: str = ""
+    token: str = ""
+    org: Option<str> = .None
+    team: Option<str> = .None
+    repos: Vec<str> = []
+    interval_ns: i64 = 60_000_000_000
+    once: bool = false
+    json: bool = false
+    no_color: bool = false
+    no_sound: bool = false
+    version: bool = false
+    help: bool = false
+}
+
+/// Wrong use of the command line.
+@derive(Show)
+pub struct Misuse { message: str }
+
+/// Reads flags the way Go's flag package does: `-name value`, `--name value` or `--name=value`.
+pub fn Options.parse(args: Vec<str>) -> Options fails { Misuse } {
+    let o = Options {}
+    let at: u64 = 0
+    while at < args.len() {
+        let arg: str = args[at].clone()
+        at += 1
+        if arg == "--" { break }
+        if !arg.starts_with("-") || arg == "-" { fail Misuse { message: "unexpected positional argument" } }
+        let parts = std.text.splitn(arg, "=", 2)
+        let name: str = std.text.strip_prefix(parts[0], "--") ?? std.text.strip_prefix(parts[0], "-") ?? ""
+        let given: Option<str> = parts.get_cloned(1)
+        match name {
+            "h" | "help" => { o.help = true; return o }
+            "once" => o.once = truth(name, given)?
+            "json" => o.json = truth(name, given)?
+            "no-color" => o.no_color = truth(name, given)?
+            "no-sound" => o.no_sound = truth(name, given)?
+            "version" => o.version = truth(name, given)?
+            "url" | "token" | "org" | "team" | "repo" | "interval" => {
+                if given.is_none() {
+                    given = args.get_cloned(at)
+                    at += 1
+                }
+                let .Some(value) = given else { fail Misuse { message: "flag needs an argument: -$name" } }
+                match name {
+                    "url" => o.url = value.clone()
+                    "token" => o.token = value.clone()
+                    "org" => o.org = .Some(value.clone())
+                    "team" => o.team = .Some(value.clone())
+                    "repo" => o.repos.append_move(split_list(value))
+                    _ => o.interval_ns = duration(value) catch { _ => fail Misuse { message: "invalid value \"$value\" for flag -interval" } }
+                }
+            }
+            _ => fail Misuse { message: "flag provided but not defined: -$name" }
+        }
+    }
+    if at < args.len() { fail Misuse { message: "unexpected positional argument" } }
+    if !o.version && o.interval_ns <= 0 { fail Misuse { message: "interval must be greater than zero" } }
+    o
+}
+
+priv fn truth(name: str, given: Option<str>) -> bool fails { Misuse } {
+    match given ?? "true" {
+        "1" | "t" | "T" | "true" | "TRUE" | "True" => true
+        "0" | "f" | "F" | "false" | "FALSE" | "False" => false
+        other => fail Misuse { message: "invalid boolean value \"$other\" for -$name" }
+    }
+}
+
+/// The non-empty parts of a comma-separated list.
+pub fn split_list(text: str) -> Vec<str> {
+    [part.trim() for part in text.split(",") if !part.trim().is_empty()]
+}
+
+/// The nanoseconds of a duration such as `90s`, `1m30s` or `1.5h`. Anything above 10 years is refused.
+pub fn duration(text: str) -> i64 fails { std.Malformed } {
+    let negative: bool = text.starts_with("-")
+    let at: u64 = if negative || text.starts_with("+") { 1 } else { 0 }
+    if text[at..text.len()] == "0" { return 0 }
+    if at == text.len() { fail std.Malformed { at } }
+    let total: f64 = 0.0
+    while at < text.len() {
+        let start: u64 = at
+        while at < text.len() && is_digit(text.byte(at)) { at += 1 }
+        let amount: f64 = std.num.parse_f64(text[start..at])?
+        start = at
+        while at < text.len() && !is_digit(text.byte(at)) { at += 1 }
+        let unit: f64 = match text[start..at] {
+            "ns" => 1.0
+            "us" | "µs" | "μs" => 1e3
+            "ms" => 1e6
+            "s" => 1e9
+            "m" => 60e9
+            "h" => 3600e9
+            _ => fail std.Malformed { at: start }
+        }
+        total = total + amount * unit
+    }
+    if total > 3.2e17 { fail std.Malformed { at } }
+    if negative { -total.to_i64() } else { total.to_i64() }
+}
+
+priv fn is_digit(byte: u8) -> bool { (byte >= 48 && byte <= 57) || byte == 46 }
+
+pub const HELP: str = """
+revdeck — live board for open Forgejo and GitHub pull requests
+
+Usage:
+  revdeck github [flags]     (alias: revdeck gh)
+  revdeck forgejo [flags]    (alias: revdeck fj)
+  revdeck --version
+  revdeck --help
+
+Repository selection:
+  --org ORG          repositories of an organization (GitHub also users)
+  --team NAME        repositories of a team (NAME or ORG/NAME); replaces --org
+  --repo OWNER/NAME  explicit repository; repeatable or comma-separated
+                     (adds to --org or --team)
+
+Connection:
+  --url URL          web URL (Forgejo: required; GitHub default:
+                     https://github.com; set the URL for GitHub Enterprise)
+  --token TOKEN      API token (or the provider environment variable)
+
+View:
+  --interval 60s     refresh interval of the live view
+  --once             fetch once and print a plain snapshot
+  --json             fetch once and print JSON
+  --no-color         disable colors (also honors NO_COLOR and TERM=dumb)
+  --no-sound         disable the chime for new pull requests
+  --version          print version
+  -h, --help         show this help
+
+Environment:
+  Forgejo: FORGEJO_URL, FORGEJO_TOKEN, FORGEJO_ORG, FORGEJO_TEAM, FORGEJO_REPOS
+  GitHub:  GITHUB_URL, GH_TOKEN, GITHUB_TOKEN, GITHUB_ORG, GITHUB_TEAM,
+           GITHUB_REPOS
+
+With no selection flags, revdeck uses the selected provider's first available
+value from *_REPOS, *_TEAM, then *_ORG. Set URL and token together when
+switching instances.
+
+Live keys:
+  ↑/↓ or j/k         move selection (g/G first/last, PgUp/PgDn)
+  o or Enter         open selected pull request in the browser
+  r                  refresh now
+  q or Ctrl+C        quit
+
+Indicators and sort order (highest priority first):
+  ●  open, unassigned, not approved, no review yet
+  ◐  open, unassigned, not approved, already reviewed
+  ⠋  assigned, not approved (animated)
+  ✓  approved, unassigned
+  Drafts sort after ready pull requests; conflicts are marked [conflict].
+
+"""

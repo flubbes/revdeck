@@ -1,0 +1,214 @@
+/// Classifies, sorts and loads open pull requests.
+namespace revdeck
+
+/// In order of review priority, highest first.
+@derive(Copy, Eq, Ord)
+pub enum State {
+    /// Unassigned, not approved and without any review yet.
+    New
+    /// Unassigned and not approved, but someone reviewed it.
+    Reviewed
+    /// Assigned, not approved and without a review yet.
+    InReviewNew
+    /// Assigned, not approved and already reviewed.
+    InReviewReviewed
+    Approved
+    /// Approved while someone is still assigned.
+    ApprovedInReview
+}
+
+pub fn State.name(s: State) -> str {
+    match s {
+        .New => "new"
+        .Reviewed => "reviewed"
+        .InReviewNew => "in_review_new"
+        .InReviewReviewed => "in_review_reviewed"
+        .Approved => "approved"
+        .ApprovedInReview => "approved_in_review"
+    }
+}
+
+/// One open pull request.
+pub struct Item {
+    repository: str
+    number: i64
+    title: str
+    url: str
+    author: str
+    draft: bool
+    mergeable: Option<bool>
+    additions: i64
+    deletions: i64
+    changed_files: i64
+    commits: i64
+    assignees: Vec<str>
+    reviewers: Vec<str>
+    approvers: Vec<str>
+    stale_approval: bool
+    changes_requested: bool
+    created: str
+    updated: str
+    updated_at: Option<std.time.Timestamp>
+}
+
+@derive(Copy, Eq)
+pub enum Verdict { Pending, Comment, Approved, ApprovedOld, ChangesRequested, Dismissed }
+
+pub struct Review { login: str, verdict: Verdict, at: Option<std.time.Timestamp> }
+
+/// What a forge sends for "never".
+priv const ZERO_TIME: str = "0001-01-01T00:00:00Z"
+
+pub fn timestamp(text: Option<str>, path: str) -> Option<std.time.Timestamp> fails { Failure } {
+    match text {
+        .Some(t) if t != ZERO_TIME => .Some(std.time.parse_rfc3339(t) catch { _ => fail Failure { message: "decode $path: invalid time" } })
+        _ => .None
+    }
+}
+
+/// `path` names the request in an error.
+pub fn Item.new(repository: str, pull: Pull, reviews: Vec<Review>, path: str) -> Item fails { Failure } {
+    let _ = timestamp(pull.created_at, path)?
+    let author: str = login(pull.user)
+    let found = classify(reviews, author)
+    Item {
+        repository: repository.clone()
+        number: pull.number
+        title: pull.title.clone()
+        url: pull.html_url.clone()
+        author
+        draft: pull.draft
+        mergeable: pull.mergeable
+        additions: pull.additions
+        deletions: pull.deletions
+        changed_files: pull.changed_files
+        commits: pull.commits
+        assignees: assignees(pull)
+        reviewers: found.reviewers
+        approvers: found.approvers
+        stale_approval: found.stale_approval
+        changes_requested: found.changes_requested
+        created: (pull.created_at ?? ZERO_TIME).clone()
+        updated: (pull.updated_at ?? ZERO_TIME).clone()
+        updated_at: timestamp(pull.updated_at, path)?
+    }
+}
+
+priv fn login(user: Option<User>) -> str {
+    match user { .Some(u) => u.login.clone(), .None => "" }
+}
+
+/// Requested reviewers do not count: a requested review does not mean that someone works on it.
+priv fn assignees(pull: Pull) -> Vec<str> {
+    let names: Set<str> = Set.new()
+    if pull.assignees is .Some(users) { for user in users { let _ = names.insert(trim(user.login)) } }
+    let _ = names.insert(trim(login(pull.assignee)))
+    sorted(names)
+}
+
+priv fn sorted(names: Set<str>) -> Vec<str> {
+    let out = [name.clone() for name in names.items_view() if !name.is_empty()]
+    out.sort()
+    out
+}
+
+pub struct Findings { reviewers: Vec<str>, approvers: Vec<str>, stale_approval: bool, changes_requested: bool }
+
+/// The latest decisive review of each reviewer counts. A comment marks a pull request as reviewed but
+/// does not replace an approval or a change request. Authors do not review their own pull request.
+pub fn classify(reviews: Vec<Review>, author: str) -> Findings {
+    let reviewers: Set<str> = Set.new()
+    let latest: Map<str, u64> = Map.new()
+    for index in 0..reviews.len() {
+        let review: view Review = reviews[index]
+        if review.verdict == .Pending || std.text.eq_ignore_ascii_case(review.login, trim(author)) { continue }
+        let _ = reviewers.insert(review.login.clone())
+        if review.verdict == .Comment { continue }
+        let older: bool = match latest.lookup(review.login) {
+            .Some(previous) => is_older(review.at, reviews[previous].at)
+            .None => false
+        }
+        if !older { latest.insert(review.login.clone(), index) }
+    }
+    let approvers: Set<str> = Set.new()
+    let stale_approval: bool = false
+    let changes_requested: bool = false
+    for name in latest.keys_view() {
+        match reviews[latest.lookup(name) ?? 0].verdict {
+            .Approved => { let _ = approvers.insert(name.clone()) }
+            .ApprovedOld => stale_approval = true
+            .ChangesRequested => changes_requested = true
+            .Dismissed | .Comment | .Pending => {}
+        }
+    }
+    Findings { reviewers: sorted(reviewers), approvers: sorted(approvers), stale_approval, changes_requested }
+}
+
+/// Without both times the order of the list counts, which is oldest first.
+priv fn is_older(next: Option<std.time.Timestamp>, previous: Option<std.time.Timestamp>) -> bool {
+    match (next, previous) { (.Some(a), .Some(b)) => a.ns < b.ns, _ => false }
+}
+
+pub fn Item.approved(i: Item) -> bool { !i.approvers.is_empty() && !i.changes_requested }
+
+/// Wraps instead of stopping the program when a server sends absurd numbers.
+@overflow(wrap)
+pub fn Item.lines_changed(i: Item) -> i64 { i.additions + i.deletions }
+
+pub fn Item.state(i: Item) -> State {
+    match (i.approved(), !i.assignees.is_empty(), !i.reviewers.is_empty()) {
+        (true, true, _) => .ApprovedInReview
+        (true, false, _) => .Approved
+        (false, true, true) => .InReviewReviewed
+        (false, true, false) => .InReviewNew
+        (false, false, true) => .Reviewed
+        (false, false, false) => .New
+    }
+}
+
+/// Ready before draft, then by review priority, newest update, repository and number.
+pub fn compare(a: Item, b: Item) -> Ordering {
+    let a_updated: i64 = match a.updated_at { .Some(t) => t.ns, .None => std.i64.MIN }
+    let b_updated: i64 = match b.updated_at { .Some(t) => t.ns, .None => std.i64.MIN }
+    a.draft.cmp(b.draft)
+        .then(a.state().cmp(b.state()))
+        .then(b_updated.cmp(a_updated))
+        .then(a.repository.cmp(b.repository))
+        .then(a.number.cmp(b.number))
+}
+
+pub struct RepositoryError { repository: str, message: str }
+
+/// One snapshot of the board.
+pub struct Board { items: Vec<Item>, errors: Vec<RepositoryError>, fetched_at: std.time.Timestamp }
+
+priv const PARALLEL_REPOSITORIES: u64 = 6
+priv const PARALLEL_PULLS: u64 = 4
+
+/// Loads all repositories. One only adds pull requests if all its requests succeed, so that a short outage
+/// never makes a pull request look less reviewed than it is.
+pub fn load(g: GitHub, repositories: Vec<str>) -> Board needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    let fetched_at = std.sys.Clock.wall()
+    let results = std.tasks.for_n_bounded(repositories.len(), PARALLEL_REPOSITORIES) { i => try load_repository(g, repositories[i]) }
+    let items: Vec<Item> = []
+    let errors: Vec<RepositoryError> = []
+    let index: u64 = 0
+    for result in move results {
+        match move result {
+            .Ok(loaded) => items.append_move(move loaded)
+            .Err(failure) => errors.push(RepositoryError { repository: repositories[index].clone(), message: failure.message })
+        }
+        index += 1
+    }
+    items.sort_by { a, b => compare(a, b) }
+    errors.sort_by { a, b => a.repository.cmp(b.repository) }
+    Board { items, errors, fetched_at }
+}
+
+priv fn load_repository(g: GitHub, repository: str) -> Vec<Item> needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { Failure } {
+    let numbers: Vec<i64> = g.open_pulls(repository)?
+    let found = std.tasks.all_n(numbers.len(), PARALLEL_PULLS) { i => try g.item(repository, numbers[i]) }?
+    let items: Vec<Item> = []
+    for item in move found { if move item is .Some(i) { items.push(i) } }
+    items
+}

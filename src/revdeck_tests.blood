@@ -1,0 +1,47 @@
+/// The parts that the black-box tests in e2e cannot see from the outside.
+namespace revdeck
+
+test "durations read like in Go" {
+    for (text, want) in [("60s", 60_000_000_000i64), ("1m30s", 90_000_000_000), ("1.5h", 5_400_000_000_000), ("250ms", 250_000_000), ("-2s", -2_000_000_000), ("0", 0)] {
+        assert duration(text)? == want
+    }
+    for text in ["", "-", "5", "s", "1x", "1..5s", "99999999999h", "1e3s"] {
+        assert (try duration(text)).is_err()
+    }
+}
+
+test "text is cut by its width on the screen" {
+    assert truncate("short", 5) == "short"
+    assert truncate("too long", 5) == "too …"
+    assert truncate("日本語", 4) == "日…"
+    assert pad("日本語", 5, .Left) == "日本…"
+    assert pad("日本語", 4, .Left) == "日… "
+    assert pad("7", 3, .Right) == "  7"
+    assert truncate("x", 0) == ""
+}
+
+test "text from servers cannot control the terminal" {
+    assert clean_text(" a\u{1b}[2J\r\nb\u{202e}c\u{2028}") == "a[2J  bc"
+    assert clean_message("\u{1b}]0;a\u{7}\n\n b\u{a0}c ") == "]0;a b c"
+}
+
+test "a line keeps its width when a wide character is cut" {
+    assert paint(fit([span("ab"), span("日本", .Bold)], 5), false) == "ab日…"
+    assert paint(fit([span("ab"), span("日本", .Bold)], 4), false) == "ab… "
+    assert paint(fit([span("ab"), span("cd")], 2), false) == "a…"
+    assert paint(fit([span("ab")], 4), false) == "ab  "
+}
+
+test "a long error message is cut" {
+    assert shorten(std.text.repeat("ä", 200)) == std.text.repeat("ä", 200)
+    assert shorten(std.text.repeat("ä", 201)) == "${std.text.repeat("ä", 200)}…"
+}
+
+test "only this computer may be reached without https" {
+    for address in ["http://127.0.0.1:3000", "http://[::1]:3000", "http://localhost", "http://forge.localhost", "https://forge.test/git"] {
+        assert (try check_instance("github", address)).is_ok()
+    }
+    for address in ["http://192.168.1.5", "http://localhost.test", "http://128.0.0.1", "https://", "forge.test"] {
+        assert (try check_instance("github", address)).is_err()
+    }
+}
