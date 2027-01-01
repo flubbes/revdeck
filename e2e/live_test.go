@@ -267,7 +267,13 @@ func TestLiveResizeWhileScrolling(t *testing.T) {
 	f, box := liveForge(t, "forgejo", numbered(60)...)
 	term := startLive(t, box, 100, 24, liveArgs(f)...)
 	term.waitFor("Change 27")
-	want := term.text()
+	want, since := "", time.Now()
+	term.waitUntil("finished first frame", func(screen string) bool {
+		if screen != want {
+			want, since = screen, time.Now()
+		}
+		return time.Since(since) > 500*time.Millisecond
+	})
 	for round := range 10 {
 		term.resize(100, 14)
 		term.press("g" + strings.Repeat("j", 12))
