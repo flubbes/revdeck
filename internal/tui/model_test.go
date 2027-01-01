@@ -259,6 +259,13 @@ func TestOpenSelectedAndErrorMessage(t *testing.T) {
 	if !strings.Contains(model.state.Message, "Open failed") {
 		t.Fatalf("message = %q", model.state.Message)
 	}
+
+	// The browser of an earlier page can take longer than the next failure.
+	updated, _ = model.Update(openResultMsg{})
+	model = updated.(Model)
+	if !strings.Contains(model.state.Message, "Open failed") {
+		t.Fatalf("a late success removed the error: %q", model.state.Message)
+	}
 }
 
 func TestRefreshAndPartialFailureKeepsItems(t *testing.T) {

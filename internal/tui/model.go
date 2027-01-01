@@ -161,8 +161,6 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case openResultMsg:
 		if msg.err != nil {
 			m.state.Message = "Open failed: " + cleanText(msg.err.Error())
-		} else {
-			m.state.Message = ""
 		}
 		return m, nil
 	case tea.KeyPressMsg:
@@ -225,6 +223,7 @@ func (m Model) handleKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.state.Message = "Pull request has no URL."
 			return m, nil
 		}
+		m.state.Message = ""
 		open := m.open
 		return m, func() tea.Msg {
 			return openResultMsg{err: open(url)}
