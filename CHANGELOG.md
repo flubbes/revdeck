@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.4](https://github.com/flubbes/revdeck/compare/v0.3.3...v0.3.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** bump github.com/charmbracelet/x/ansi from 0.12.1 to 0.12.2 ([71b6670](https://github.com/flubbes/revdeck/commit/71b66708e469805a02f14c2f8b26bfb1388f427e))
+* **deps:** update Go modules ([42446e6](https://github.com/flubbes/revdeck/commit/42446e6db806a77cf5550fb08579174a44ba1b4a))
+* keep control characters from a server out of error messages ([08c70e7](https://github.com/flubbes/revdeck/commit/08c70e75139cf9a9b80fc98e81bcf8f0361a9cd9))
+* **live:** keep the error when an earlier page opens late ([58dec7f](https://github.com/flubbes/revdeck/commit/58dec7f57b7efbb7e128e70e7ca503f30942446c))
+* **live:** repair the board when the window grows while the list scrolls ([ca496f0](https://github.com/flubbes/revdeck/commit/ca496f044945fd0a374d7be0a69e493cb65a26f6))
+* show every open pull request once when the list changes or the server hiccups ([e4950dc](https://github.com/flubbes/revdeck/commit/e4950dc59b08562dbd208fbf9e5cd78a0acd58ae))
+
 ## [0.3.3](https://github.com/flubbes/revdeck/compare/v0.3.2...v0.3.3) (2026-12-19)
 
 
