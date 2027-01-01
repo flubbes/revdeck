@@ -20,6 +20,8 @@ builds:
       - arm64
     flags:
       - -trimpath
+      # The archives are built before the merge gives the commit its final hash.
+      - -buildvcs=false
     ldflags:
       - -s -w -X github.com/flubbes/revdeck/internal/cli.Version={{ .Version }}
 
