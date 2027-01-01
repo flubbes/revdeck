@@ -1,15 +1,10 @@
 name: Build and test artifacts
 
 # Builds the release archives and runs the black-box tests against every one of
-# them on its own platform. CI uses it for pull requests, Release before it
-# publishes exactly the files tested here.
+# them on its own platform. In a release pull request these are the final files:
+# Release publishes them unchanged after the merge.
 on:
   workflow_call:
-    inputs:
-      tag:
-        description: Release tag; empty builds a snapshot of the current commit
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -18,10 +13,11 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -40,12 +36,23 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" goreleaser
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
-      - name: Build archives
-        env:
-          TAG: ${{ inputs.tag }}
+      # A release pull request names a version that has no tag yet.
+      - name: Find the release version
+        id: version
         shell: bash
         run: |
-          if [ -n "$TAG" ]; then mode=--skip=publish; else mode=--snapshot; fi
+          version=$(jq -er '.["."]' .release-please-manifest.json)
+          if ! git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            git tag "v$version"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build archives
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          if [ -n "$VERSION" ]; then mode=--skip=publish; else mode=--snapshot; fi
           goreleaser release --clean "$mode"
 
       - name: Check archives
@@ -64,7 +71,7 @@ jobs:
             dist/*.tar.gz
             dist/checksums.txt
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
 
   test:
     needs: build
@@ -82,7 +89,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
           persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -98,7 +104,7 @@ jobs:
       - name: Test the released program
         env:
           ARCHIVE: ${{ matrix.archive }}
-          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
         shell: bash
         run: |
           mkdir "$RUNNER_TEMP/program"
@@ -106,10 +112,10 @@ jobs:
           export REVDECK_BIN="$RUNNER_TEMP/program/revdeck"
           version=$("$REVDECK_BIN" --version)
           echo "$version"
-          test -z "$TAG" || test "$version" = "revdeck ${TAG#v}"
+          test -z "$VERSION" || test "$version" = "revdeck $VERSION"
           go test -count=1 ./e2e
 
       # Linux runs these in CI's own checks.
       - name: Test the packages
-        if: inputs.tag == '' && runner.os == 'macOS'
+        if: runner.os == 'macOS'
         run: go test -race -count=1 ./internal/...
