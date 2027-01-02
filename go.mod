@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	charm.land/cvt v1.1.0
-	github.com/creack/pty v1.1.24
+	github.com/creack/pty v1.1.25
 )
 
 require (
