@@ -1,0 +1,138 @@
+/// The browser and the sound for new pull requests.
+namespace revdeck
+
+priv const TOKEN_NAMES: [str; 3] = ["FORGEJO_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"]
+
+/// What the threads that start programs need to know. They cannot read the environment themselves.
+pub struct Desktop {
+    /// The web address of the forge.
+    address: str
+    /// Every variable but the tokens, as `NAME=value`.
+    environment: Vec<str>
+    /// The program for sounds, with its arguments before the file.
+    player: Option<(str, Vec<str>)>
+    /// Where the sound file is, if the user has a cache directory.
+    cache: str
+}
+
+pub fn Desktop.new(address: str) -> Desktop needs { std.sys.Env, std.sys.Fs } {
+    let environment: Vec<str> = []
+    for e in std.sys.Env.snapshot().apply(std.sys.EnvPatch.new().unset_all(TOKEN_NAMES)).entries_bytes() {
+        environment.push("${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}")
+    }
+    let player: Option<(str, Vec<str>)> = .None
+    let players: Vec<str> = if std.os.target() is .MacOs { ["afplay"] } else { ["paplay", "pw-play", "aplay"] }
+    for name in players {
+        if player.is_none() && std.sys.which(name, .BinaryOnly).is_some() {
+            player = .Some((name.clone(), if name == "aplay" { ["-q"] } else { [] }))
+        }
+    }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let cache: str = if std.os.target() is .MacOs { "" } else { std.sys.Env.var("XDG_CACHE_HOME") ?? "" }
+    if cache.is_empty() && !home.is_empty() {
+        cache = if std.os.target() is .MacOs { "$home/Library/Caches" } else { "$home/.cache" }
+    }
+    Desktop { address: address.clone(), environment, player, cache }
+}
+
+/// Opens a page of the forge in the browser. The address of the page comes from the server, so nothing
+/// else may be opened.
+pub fn Desktop.open_page(d: Desktop, page: str) needs { std.sys.Process } fails { Failure } {
+    if !is_page_of(d.address, page) { fail Failure { message: "refusing to open a URL outside the configured origin" } }
+    d.start(if std.os.target() is .MacOs { "open" } else { "xdg-open" }, [page.clone()])?
+}
+
+pub fn is_page_of(address: str, page: str) -> bool {
+    let .Some(base): Option<std.url.Url> = try std.url.parse(address) else { return false }
+    let .Some(url): Option<std.url.Url> = try std.url.parse(page) else { return false }
+    for c in page.chars() { if is_unsafe(c) || std.text.is_whitespace(c) { return false } }
+    (url.scheme == "https" || url.scheme == "http") && url.scheme == base.scheme && !url.host.is_empty()
+        && std.text.eq_ignore_ascii_case(url.host, base.host) && url.port == base.port
+        && !std.text.splitn(page, "/", 4)[2].contains("@") && !page.contains("\\")
+}
+
+/// Runs a program to its end, without output and without the tokens.
+priv fn Desktop.start(d: Desktop, program: str, arguments: Vec<str>) needs { std.sys.Process } fails { Failure } {
+    let command = std.sys.command(program)
+    command.args = arguments.clone()
+    command.env = .Some(d.environment.clone())
+    command.stdout = .Null
+    command.stderr = .Null
+    let _ = std.sys.Process.run(command) catch {
+        std.sys.Nonzero { .. } => fail Failure { message: "$program failed" }
+        std.sys.IoError { .. } => fail Failure { message: "cannot start $program" }
+    }
+}
+
+pub fn Desktop.play_chime(d: Desktop) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let .Some((program, arguments)) = d.player else { fail Failure { message: "no audio player found" } }
+    if !d.cache.starts_with("/") { fail Failure { message: "there is no cache directory for the sound" } }
+    let directory: str = "${d.cache}/revdeck"
+    let file: str = "$directory/new-pr-v1.wav"
+    write_once(directory, file) catch { std.sys.IoError { .. } => fail Failure { message: "cannot write $file" } }
+    let all: Vec<str> = arguments.clone()
+    all.push(file)
+    d.start(program, all)?
+}
+
+priv fn write_once(directory: str, file: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let sound: Vec<u8> = chime()
+    if (try std.sys.Fs.read(file)) is .Ok(present) { if present == sound { return } }
+    std.sys.Fs.make_dir_all(directory)?
+    // Another revdeck may play the file right now, so it is replaced in one step.
+    let part: str = "$directory/new-pr-${std.sys.Process.pid()}.wav"
+    std.sys.Fs.write(part, sound)?
+    std.sys.Fs.rename(part, file)?
+}
+
+priv const SAMPLE_RATE: u32 = 44100
+priv const CHIME_SECONDS: f64 = 0.72
+
+/// Two soft notes, an ascending fifth, as a WAV file.
+pub fn chime() -> Vec<u8> {
+    let count: u64 = (CHIME_SECONDS * SAMPLE_RATE.to_f64()).to_u64()
+    let samples: Vec<f64> = []
+    let peak: f64 = 0.0
+    for index in 0..count {
+        let at: f64 = index.to_f64() / SAMPLE_RATE.to_f64()
+        // E5, and shortly after it B5.
+        let sample: f64 = note(at, 659.255, 1.0) + note(at - 0.135, 987.767, 0.86)
+        sample = sample * ramp((CHIME_SECONDS - at) / 0.025)
+        peak = std.f64.max(peak, sample.abs())
+        samples.push(sample)
+    }
+    let out = std.bytes.Bytes.new()
+    let size: u32 = count.to_u32() * 2
+    out.push_str("RIFF")
+    out.push_u32_le(36 + size)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(SAMPLE_RATE)
+    out.push_u32_le(SAMPLE_RATE * 2)
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(size)
+    for sample in samples {
+        let level: i64 = (sample / peak * 0.3 * 32767.0).round().to_i64()
+        out.push_u16_le((level & 0xffff).to_u16())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A struck note `at` seconds after its start, with two quieter overtones.
+priv fn note(at: f64, frequency: f64, gain: f64) -> f64 {
+    if at < 0.0 { return 0.0 }
+    let tone: f64 = 0.0
+    for (multiple, strength, decay) in [(1.0f64, 1.0f64, 0.115f64), (2.0, 0.18, 0.075), (3.0, 0.05, 0.045)] {
+        tone = tone + strength * (-at / decay).exp() * (std.f64.PI * 2.0 * frequency * multiple * at).sin()
+    }
+    gain * tone * ramp(at / 0.005)
+}
+
+/// Rises smoothly from 0 to 1, so that the sound starts and ends without a click.
+priv fn ramp(part: f64) -> f64 {
+    if part >= 1.0 { 1.0 } else { 0.5 - 0.5 * (std.f64.PI * part).cos() }
+}

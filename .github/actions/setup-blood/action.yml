@@ -1,0 +1,27 @@
+name: Set up Blood
+description: Installs the Blood compiler and fetches the locked packages.
+
+runs:
+  using: composite
+  steps:
+    # A new version also needs the toolchain line in package.blood and `blood pkg lock`.
+    - name: Install Blood
+      shell: bash
+      run: |
+        version=0.0.30
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) platform=linux-x86_64 sum=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab ;;
+          Linux-ARM64) platform=linux-arm64 sum=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387 ;;
+          macOS-ARM64) platform=macos-arm64 sum=302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed ;;
+          *) echo "::error::Blood has no compiler for $RUNNER_OS $RUNNER_ARCH"; exit 1 ;;
+        esac
+        archive="$RUNNER_TEMP/blood.tar.gz"
+        curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$platform.tar.gz"
+        echo "$sum  $archive" | shasum -a 256 -c -
+        mkdir "$RUNNER_TEMP/blood"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+    - name: Fetch packages
+      shell: bash
+      run: blood pkg fetch

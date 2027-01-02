@@ -16,7 +16,11 @@ import (
 
 type object = map[string]any
 
-type review struct{ user, state, commit, at string }
+// Forgejo says itself whether a review is stale; on GitHub that follows from its commit.
+type review struct {
+	user, state, commit, at string
+	dismissed               bool
+}
 
 type pull struct {
 	number, additions, deletions, files, commits int
@@ -34,6 +38,7 @@ type repo struct {
 	name                    string
 	pulls                   []*pull
 	archived, noPulls, gone bool
+	empty, mirror           bool
 }
 
 // forge simulates one GitHub or Forgejo server. It is strict: anything but an
@@ -243,7 +248,7 @@ func (f *forge) repoJSON(r *repo) object {
 	owner, name, _ := strings.Cut(r.name, "/")
 	out := object{"id": 1, "name": name, "full_name": r.name, "owner": object{"login": owner}, "archived": r.archived}
 	if f.kind == "forgejo" {
-		out["empty"], out["mirror"], out["has_pull_requests"] = false, false, !r.noPulls
+		out["empty"], out["mirror"], out["has_pull_requests"] = r.empty, r.mirror, !r.noPulls
 	}
 	return out
 }
@@ -301,7 +306,7 @@ func (f *forge) reviewJSON(id int, r review) object {
 		if out["state"] == "" {
 			out["state"] = r.state
 		}
-		out["stale"], out["dismissed"] = strings.HasPrefix(r.commit, "old"), r.state == "DISMISSED"
+		out["stale"], out["dismissed"] = strings.HasPrefix(r.commit, "old"), r.dismissed || r.state == "DISMISSED"
 	}
 	return out
 }

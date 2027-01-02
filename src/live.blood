@@ -1,0 +1,320 @@
+/// The live view: keys, refreshes and drawing.
+namespace revdeck
+
+/// What the live view shows and how.
+pub struct Session {
+    forge: Forge
+    desktop: Desktop
+    selection: Selection
+    repositories: Vec<str>
+    interval_ns: u64
+    color: bool
+    sound: bool
+}
+
+/// What the background threads tell the view.
+enum News {
+    Loaded { scope: str, board: Board }
+    Failed { message: str }
+}
+
+enum Job { Open { url: str }, Chime }
+
+priv const DISCOVERY_PAUSE_NS: u64 = 300_000_000_000
+priv const SPINNER_PAUSE_NS: u64 = 100_000_000
+/// shortcut: browsers that never return block "open" after this many; use one thread per browser if that happens.
+priv const DESKTOP_THREADS: u64 = 4
+
+/// Runs until the user quits, and then ends the program without waiting for a server or a browser.
+pub fn live(session: Session, open_view: std.sync.Channel<terminal.Waker>, quit: std.sync.Atomic<bool>)
+    needs {
+        http.Client, Cache, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks
+        std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeSys, terminal.TermWakeCtlSys
+    }
+    fails { Stop }
+{
+    let wakes = terminal.WakeChannel.open()
+    let waker = wakes.waker()
+    // Before the terminal changes, so that from here on a signal restores it.
+    let _ = open_view.try_send(waker)
+    // Mouse off, so that text can be selected. Without probes no late answer can end up in the shell.
+    let host = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: false })
+
+    let refreshes: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    let failed: i32 = 0
+    scope {
+        let loader = fork { load_forever(session, refreshes, news, waker) }
+        let desktop = fork { std.tasks.for_n_unordered(DESKTOP_THREADS, DESKTOP_THREADS) { _ => work(session.desktop, jobs, news, waker) } }
+        failed = show(session, mut host, wakes, refreshes, jobs, news, quit)
+        let closed: i32 = host.close()
+        if failed == 0 && closed == 0 { std.sys.Process.exit(0) }
+        refreshes.close()
+        jobs.close()
+        loader.cancel()
+        desktop.cancel()
+    }
+    wakes.close()
+    refreshes.release()
+    jobs.release()
+    news.release()
+    fail Stop { message: "the terminal does not respond (error $failed)" }
+}
+
+/// Loads the board once for every request.
+priv fn load_forever(session: Session, refreshes: std.sync.Channel<bool>, news: std.sync.Channel<News>, waker: terminal.Waker)
+    needs { http.Client, Cache, std.sys.Clock, std.tasks.Tasks, terminal.TermWakeSys }
+{
+    let repositories: Vec<str> = session.repositories.clone()
+    let discover_at: u64 = std.perf.now_ns() + DISCOVERY_PAUSE_NS
+    loop {
+        let manual: bool = refreshes.recv() catch { std.sync.ChannelClosed {} => return }
+        let errors: Vec<RepositoryError> = []
+        if session.selection.has_discovery() && (manual || std.perf.now_ns() >= discover_at) {
+            match move (try session.selection.resolve(session.forge)) {
+                .Ok(found) => {
+                    repositories = found
+                    discover_at = std.perf.now_ns() + DISCOVERY_PAUSE_NS
+                }
+                // The known repositories stay, and the next refresh searches again.
+                .Err(failure) => errors.push(RepositoryError { repository: "discovery", message: failure.message.clone() })
+            }
+        }
+        let board = load(session.forge, repositories)
+        errors.append_move(std.mem.take(mut board.errors))
+        board.errors = errors
+        tell(news, waker, .Loaded { scope: session.selection.scope(repositories), board })
+    }
+}
+
+/// Starts browsers and sounds.
+priv fn work(desktop: Desktop, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, waker: terminal.Waker)
+    needs { std.sys.Fs, std.sys.Process, terminal.TermWakeSys }
+{
+    loop {
+        match jobs.recv() catch { std.sync.ChannelClosed {} => return } {
+            .Open { url } => desktop.open_page(url) catch { Failure { message, .. } => tell(news, waker, .Failed { message: "Open failed: $message" }) }
+            .Chime => desktop.play_chime() catch { Failure { message, .. } => tell(news, waker, .Failed { message: "Sound failed: $message" }) }
+        }
+    }
+}
+
+priv fn tell(news: std.sync.Channel<News>, waker: terminal.Waker, move item: News) needs { terminal.TermWakeSys } {
+    let _ = news.send(move item)
+    let _ = waker.wake()
+}
+
+/// Draws and handles keys until the user quits (0) or the terminal fails (its error number).
+priv fn show(
+    session: Session, mut host: terminal.Host, wakes: terminal.WakeChannel,
+    refreshes: std.sync.Channel<bool>, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>,
+    quit: std.sync.Atomic<bool>,
+) -> i32
+    needs { std.sys.Clock, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys }
+{
+    if !host.is_tty() || !wakes.is_open() { return std.num.max(host.status(), 1) }
+    let title = std.bytes.Bytes.new()
+    terminal.write_title(mut title, "revdeck")
+    let _ = host.write(title.view_of())
+
+    let size = host.size()
+    let screen = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, size.ws_col, size.ws_row)
+    let board = Board { items: [], errors: [], fetched_at: .None, loaded: [] }
+    let view_of = View { scope: session.selection.scope(session.repositories), board, now: std.sys.Clock.wall(), loading: true }
+    let known: Set<str> = Set.new()
+    let again: bool = false
+    let revision: u64 = 0
+    let input: [u8; 4096] = [0; 4096]
+    let _ = refreshes.try_send(false)
+    let refresh_at: u64 = host.now() + session.interval_ns
+    let spin_at: u64 = 0
+    loop {
+        let height: u64 = screen.rows.to_u64()
+        view_of.now = std.sys.Clock.wall()
+        view_of.keep_visible(height)
+        draw(mut screen.grid, view_of.screen(screen.cols.to_u64(), height), session.color)
+        revision += 1
+        let bytes: u64 = screen.present(revision)
+        if !host.show(mut screen, bytes) { return std.num.max(host.status(), 1) }
+
+        let spinning: bool = view_of.has_assigned()
+        if spinning && spin_at == 0 { spin_at = host.now() + SPINNER_PAUSE_NS }
+        if !spinning { spin_at = 0 }
+        let deadline: u64 = screen.wait_deadline(if spinning { std.num.min(spin_at, refresh_at) } else { refresh_at })
+        let now: u64 = host.now()
+        let left: i64 = if deadline <= now { 0 } else { (deadline - now).to_i64() }
+        let ready: i32 = wakes.wait_host(mut host, -1, left)
+        if ready < 0 { return -ready }
+        if quit.load(.SeqCst) { return 0 }
+        if (ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED)) != 0 {
+            let changed = host.size()
+            screen.fit(changed.ws_col, changed.ws_row)
+            // The terminal may have shown something else meanwhile, or moved the lines itself.
+            terminal.redraw(mut screen.grid, mut screen.enc)
+        }
+        let count: u64 = 0
+        if (ready & terminal.WAIT_INPUT) != 0 {
+            let got: i64 = host.read(std.num.max(host.now(), 1), mut input)
+            if got < 0 { return std.num.max(host.status(), 1) }
+            count = got.to_u64()
+        }
+        // Also without new input: an Escape key alone is only clear after a pause.
+        screen.keys_from_host(host)
+        loop {
+            match screen.read_event(input[0..count]) {
+                .None => break
+                .Key { code, mods, kind, .. } if kind != terminal.KEY_RELEASE => {
+                    if view_of.press(code, mods, height) is .Some(action) {
+                        match action {
+                            .Quit => return 0
+                            .Refresh => if view_of.loading { again = true } else {
+                                view_of.loading = true
+                                let _ = refreshes.try_send(true)
+                            }
+                            .Open(url) => { let _ = jobs.send(.Open { url }) }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        while news.try_recv() is .Ok(item) {
+            match move item {
+                .Failed { message } => view_of.message = message
+                .Loaded { scope: title_of, board: loaded } => {
+                    view_of.scope = title_of
+                    if view_of.update(move loaded, mut known) && session.sound { let _ = jobs.send(.Chime) }
+                    if again {
+                        again = false
+                        view_of.loading = true
+                        let _ = refreshes.try_send(true)
+                    }
+                }
+            }
+        }
+        if spin_at != 0 && host.now() >= spin_at {
+            view_of.frame += 1
+            spin_at = host.now() + SPINNER_PAUSE_NS
+        }
+        if host.now() >= refresh_at {
+            refresh_at = host.now() + session.interval_ns
+            if !view_of.loading {
+                view_of.loading = true
+                let _ = refreshes.try_send(false)
+            }
+        }
+    }
+}
+
+priv fn draw(mut grid: terminal.Grid, lines: Vec<Vec<Span>>, color: bool) {
+    terminal.clear(mut grid)
+    let row: u64 = 0
+    for line in lines {
+        let column: u64 = 0
+        for s in line {
+            let width: u64 = std.text.str_width(s.text)
+            // Bounded, so that a terminal with another idea of a character's width cannot shift the rest.
+            let _ = terminal.put_str_clipped(mut grid, column, row, width, s.text, cell_style(if color { s.style } else { .Plain }))
+            column += width
+        }
+        row += 1
+    }
+}
+
+priv fn cell_style(style: Style) -> terminal.Style {
+    let color: terminal.Color = match style.color() { .Some(rgb) => terminal.hex_color(rgb), .None => .Default }
+    let background: terminal.Color = if style == .Selected { terminal.hex_color(SELECTED_BACKGROUND) } else { .Default }
+    terminal.style_full(color, background, if style.is_bold() { terminal.ATTR_BOLD } else { terminal.ATTR_NONE })
+}
+
+pub enum Action { Quit, Refresh, Open(str) }
+
+/// Handles a key. What the view cannot do itself is returned.
+pub fn View.press(mut v: View, code: u32, mods: u8, height: u64) -> Option<Action> {
+    let count: u64 = v.board.items.len()
+    if (mods & terminal.MOD_CTRL) != 0 { return if code == 'c' { .Some(.Quit) } else { .None } }
+    if (mods & (terminal.MOD_ALT | terminal.MOD_SUPER | terminal.MOD_META | terminal.MOD_HYPER)) != 0 { return .None }
+    let page: u64 = v.capacity(height)
+    let target: u64 = v.selected
+    match code {
+        'q' => return .Some(.Quit)
+        'r' => {
+            if !v.loading { v.message = "" }
+            return .Some(.Refresh)
+        }
+        c if c == 'o' || c == terminal.KEY_ENTER => {
+            if count == 0 { return .None }
+            let url: str = v.board.items[v.selected].url.clone()
+            v.message = if url.is_empty() { "Pull request has no URL." } else { "" }
+            return if url.is_empty() { .None } else { .Some(.Open(url)) }
+        }
+        c if c == 'k' || c == terminal.KEY_UP => target -= std.num.min(target, 1)
+        c if c == 'j' || c == terminal.KEY_DOWN => target += 1
+        c if c == 'g' || c == terminal.KEY_HOME => target = 0
+        c if c == 'G' || c == terminal.KEY_END => target = count
+        c if c == terminal.KEY_PAGE_UP => target -= std.num.min(target, page)
+        c if c == terminal.KEY_PAGE_DOWN => target += page
+        c if c == terminal.KEY_ESCAPE => {}
+        _ => return .None
+    }
+    v.message = ""
+    v.selected = if count == 0 { 0 } else { std.num.min(target, count - 1) }
+    .None
+}
+
+/// Scrolls as little as possible to show the selected pull request.
+pub fn View.keep_visible(mut v: View, height: u64) {
+    let rows: u64 = v.capacity(height)
+    let count: u64 = v.board.items.len()
+    v.offset = std.num.min(v.offset, v.selected)
+    if v.selected >= v.offset + rows { v.offset = v.selected - rows + 1 }
+    v.offset = std.num.min(v.offset, if count > rows { count - rows } else { 0 })
+}
+
+priv fn View.has_assigned(v: View) -> bool {
+    for item in v.board.items { if !item.assignees.is_empty() { return true } }
+    false
+}
+
+priv fn Item.key(i: Item) -> str { "${i.repository}#${i.number}" }
+
+/// Takes over a load and says whether there is a new pull request. `known` are the repositories that
+/// loaded before: the first load of one only shows what already exists.
+pub fn View.update(mut v: View, move next: Board, mut known: Set<str>) -> bool {
+    let old: Board = std.mem.replace(mut v.board, next)
+    let selected: str = if old.items.is_empty() { "" } else { old.items[v.selected].key() }
+    let failed: Set<str> = Set.new()
+    for e in v.board.errors { let _ = failed.insert(e.repository.clone()) }
+    let present: Set<str> = Set.new()
+    for item in v.board.items { let _ = present.insert(item.key()) }
+
+    let before: Set<str> = Set.new()
+    for item in old.items { let _ = before.insert(item.key()) }
+    let fresh: bool = false
+    for item in v.board.items {
+        if known.contains(item.repository) && !before.contains(item.key()) { fresh = true }
+    }
+
+    // The rows of a repository that failed stay, so that a short outage never hides a pull request.
+    let stale: Map<str, std.time.Timestamp> = Map.new()
+    for item in move old.items {
+        if !failed.contains(item.repository) || present.contains(item.key()) { continue }
+        let earlier: Option<std.time.Timestamp> = v.stale.lookup(item.repository)
+        let last: Option<std.time.Timestamp> = if earlier.is_some() { earlier } else { old.fetched_at }
+        if last is .Some(at) { stale.insert(item.repository.clone(), at) }
+        v.board.items.push(item)
+    }
+    v.board.items.sort_by { a, b => compare(a, b) }
+    v.stale = stale
+    for repository in v.board.loaded { let _ = known.insert(repository.clone()) }
+    v.loading = false
+    v.message = ""
+
+    // The selection stays on its pull request, or else near its place.
+    let count: u64 = v.board.items.len()
+    v.selected = if count == 0 { 0 } else { std.num.min(v.selected, count - 1) }
+    for index in 0..count { if v.board.items[index].key() == selected { v.selected = index } }
+    fresh
+}

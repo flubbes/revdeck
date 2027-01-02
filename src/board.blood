@@ -180,34 +180,45 @@ pub fn compare(a: Item, b: Item) -> Ordering {
 pub struct RepositoryError { repository: str, message: str }
 
 /// One snapshot of the board.
-pub struct Board { items: Vec<Item>, errors: Vec<RepositoryError>, fetched_at: std.time.Timestamp }
+pub struct Board {
+    items: Vec<Item>
+    errors: Vec<RepositoryError>
+    /// Nothing before the first load.
+    fetched_at: Option<std.time.Timestamp>
+    /// The repositories that were read, also those without pull requests.
+    loaded: Vec<str>
+}
 
 priv const PARALLEL_REPOSITORIES: u64 = 6
 priv const PARALLEL_PULLS: u64 = 4
 
 /// Loads all repositories. One only adds pull requests if all its requests succeed, so that a short outage
 /// never makes a pull request look less reviewed than it is.
-pub fn load(g: GitHub, repositories: Vec<str>) -> Board needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+pub fn load(f: Forge, repositories: Vec<str>) -> Board needs { http.Client, Cache, std.sys.Clock, std.tasks.Tasks } {
     let fetched_at = std.sys.Clock.wall()
-    let results = std.tasks.for_n_bounded(repositories.len(), PARALLEL_REPOSITORIES) { i => try load_repository(g, repositories[i]) }
+    let results = std.tasks.for_n_bounded(repositories.len(), PARALLEL_REPOSITORIES) { i => try load_repository(f, repositories[i]) }
     let items: Vec<Item> = []
     let errors: Vec<RepositoryError> = []
+    let loaded: Vec<str> = []
     let index: u64 = 0
     for result in move results {
         match move result {
-            .Ok(loaded) => items.append_move(move loaded)
+            .Ok(found) => {
+                items.append_move(move found)
+                loaded.push(repositories[index].clone())
+            }
             .Err(failure) => errors.push(RepositoryError { repository: repositories[index].clone(), message: failure.message })
         }
         index += 1
     }
     items.sort_by { a, b => compare(a, b) }
     errors.sort_by { a, b => a.repository.cmp(b.repository) }
-    Board { items, errors, fetched_at }
+    Board { items, errors, fetched_at: .Some(fetched_at), loaded }
 }
 
-priv fn load_repository(g: GitHub, repository: str) -> Vec<Item> needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { Failure } {
-    let numbers: Vec<i64> = g.open_pulls(repository)?
-    let found = std.tasks.all_n(numbers.len(), PARALLEL_PULLS) { i => try g.item(repository, numbers[i]) }?
+priv fn load_repository(f: Forge, repository: str) -> Vec<Item> needs { http.Client, Cache, std.sys.Clock, std.tasks.Tasks } fails { Failure } {
+    let pulls: Vec<Pull> = f.open_pulls(repository)?
+    let found = std.tasks.all_n(pulls.len(), PARALLEL_PULLS) { i => try f.item(repository, pulls[i]) }?
     let items: Vec<Item> = []
     for item in move found { if move item is .Some(i) { items.push(i) } }
     items

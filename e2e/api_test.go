@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -72,6 +73,74 @@ func TestBoardShowsEveryState(t *testing.T) {
 	})
 }
 
+// Forgejo knows that a rebase without other changes leaves a review valid, and
+// it marks dismissed reviews with a flag instead of a state.
+func TestForgejoDecidesAboutReviews(t *testing.T) {
+	t.Parallel()
+	f := newForge(t, "forgejo", &repo{name: "acorn/alpha", pulls: []*pull{
+		{number: 1, title: "rebased", author: "ann", reviews: []review{{user: "bob", state: "APPROVED", commit: "another"}}},
+		{number: 2, title: "stale", author: "ann", reviews: []review{{user: "bob", state: "APPROVED", commit: "old"}}},
+		{number: 3, title: "dismissed approval", author: "ann", reviews: []review{{user: "bob", state: "APPROVED", dismissed: true}}},
+		{number: 4, title: "dismissed refusal", author: "ann", reviews: []review{{user: "bob", state: "CHANGES_REQUESTED", dismissed: true}}},
+		{number: 5, title: "only asked", author: "ann", reviews: []review{{user: "bob", state: "REQUEST_REVIEW"}}},
+	}})
+	board, result := runJSON(t, f, "--repo", "acorn/alpha")
+	got := map[int]string{}
+	for _, item := range board.Items {
+		got[item.Number] = fmt.Sprintf("%s stale=%v changes=%v", item.State, item.Stale, item.Changes)
+	}
+	want := map[int]string{
+		1: "approved stale=false changes=false", 2: "reviewed stale=true changes=false", 3: "reviewed stale=false changes=false",
+		4: "reviewed stale=false changes=false", 5: "new stale=false changes=false",
+	}
+	if result.code != 0 || !maps.Equal(got, want) {
+		t.Errorf("got %v\nwant %v", got, want)
+	}
+}
+
+// Forgejo's pull requests have no number of commits. If the two ends cannot be
+// compared, the commits are counted, but never after a refused token.
+func TestForgejoCommitCount(t *testing.T) {
+	t.Parallel()
+	for status, want := range map[int]struct{ commits, lists, errors int }{200: {120, 0, 0}, 404: {120, 3, 0}, 403: {0, 0, 1}} {
+		f := newForge(t, "forgejo", &repo{name: "acorn/alpha", pulls: []*pull{{number: 1, title: "x", commits: 120}}})
+		f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+			if status == 200 || !strings.Contains(r.URL.Path, "/compare/") {
+				return false
+			}
+			w.WriteHeader(status)
+			return true
+		}
+		board, result := runJSON(t, f, "--repo", "acorn/alpha")
+		commits := 0
+		for _, item := range board.Items {
+			commits = item.Commits
+		}
+		if commits != want.commits || len(board.Errors) != want.errors || f.count("/commits") != want.lists {
+			t.Errorf("status %d: %d commits, %d lists, %+v", status, commits, f.count("/commits"), result)
+		}
+	}
+}
+
+// A proxy may remove the headers that announce the next page.
+func TestForgejoPagesWithoutHeaders(t *testing.T) {
+	t.Parallel()
+	f := newForge(t, "forgejo", &repo{name: "acorn/alpha", pulls: numbered(120)})
+	f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		recorder := httptest.NewRecorder()
+		path, _ := strings.CutPrefix(r.URL.EscapedPath(), "/api/v1")
+		f.mu.Lock()
+		f.route(recorder, r, path)
+		f.mu.Unlock()
+		w.WriteHeader(recorder.Code)
+		_, _ = w.Write(recorder.Body.Bytes())
+		return true
+	}
+	if board, result := runJSON(t, f, "--repo", "acorn/alpha"); len(board.Items) != 120 {
+		t.Errorf("%d pull requests, %q", len(board.Items), result.stderr)
+	}
+}
+
 func TestEveryPageIsRead(t *testing.T) {
 	bothForges(t, func(t *testing.T, kind string) {
 		pulls := numbered(230)
@@ -85,7 +154,7 @@ func TestEveryPageIsRead(t *testing.T) {
 		numbers := board.numbers()
 		slices.Sort(numbers)
 		if len(numbers) != 230 || len(slices.Compact(numbers)) != 230 {
-			t.Errorf("got %d pull requests, want 230 different ones", len(board.Items))
+			t.Fatalf("got %d pull requests, want 230 different ones", len(board.Items))
 		}
 		if last := board.Items[len(board.Items)-1]; last.Number != 1 || last.State != "approved" {
 			t.Errorf("approval on a later page was missed: %+v", last)
@@ -357,6 +426,9 @@ func TestDiscovery(t *testing.T) {
 		f := newForge(t, kind,
 			&repo{name: "acorn/alpha", pulls: numbered(1)}, &repo{name: "acorn/beta", pulls: numbered(1)},
 			&repo{name: "acorn/old", archived: true, pulls: numbered(1)}, &repo{name: "other/one", pulls: numbered(1)})
+		if kind == "forgejo" {
+			f.repos = append(f.repos, &repo{name: "acorn/mirror", mirror: true}, &repo{name: "acorn/empty", empty: true}, &repo{name: "acorn/issues", noPulls: true})
+		}
 		f.teams = map[string][]string{"Owners": {"acorn/alpha", "acorn/beta"}, "Bots": {"acorn/beta"}}
 		tests := []struct {
 			args  []string

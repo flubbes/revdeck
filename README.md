@@ -32,12 +32,15 @@ Update: `mise upgrade github:flubbes/revdeck`
 
 Download macOS and Linux builds (amd64, arm64) with checksums from [Releases](https://github.com/flubbes/revdeck/releases/latest).
 
+They need macOS 15, or Linux with glibc 2.34 (Ubuntu 22.04, Debian 12, RHEL 9), or newer. Alpine also needs `apk add gcompat`.
+
 ### From source
 
-Build with the Go version in [go.mod](go.mod):
+Build with the [Blood](https://github.com/anomalyco/blood) version in [package.blood](package.blood); on Linux it also needs `clang` and `lld`:
 
 ```sh
-go build -trimpath -o revdeck ./cmd/revdeck
+blood pkg fetch
+blood build --release -o revdeck
 ```
 
 ## Usage

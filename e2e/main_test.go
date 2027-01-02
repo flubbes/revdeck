@@ -1,6 +1,6 @@
 // Package e2e tests the finished revdeck program from the outside: it starts
-// the binary and lets it talk to a simulated GitHub or Forgejo. Nothing here
-// uses Revdeck's own Go code, so the suite can test any build of the program:
+// the binary and lets it talk to a simulated GitHub or Forgejo. It builds the
+// program with Blood first, or tests a given one:
 //
 //	REVDECK_BIN=/path/to/revdeck go test ./e2e
 package e2e
@@ -41,11 +41,8 @@ func runTests(m *testing.M) int {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	binary = filepath.Join(dir, "revdeck")
-	args := []string{"build", "-o", binary}
-	if raceEnabled {
-		args = append(args, "-race")
-	}
-	build := exec.Command("go", append(args, "../cmd/revdeck")...)
+	build := exec.Command("blood", "build", "--release", "-o", binary)
+	build.Dir = ".."
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "build revdeck:", err)
@@ -82,7 +79,7 @@ func newSandbox(t *testing.T, f *forge, extra ...string) sandbox {
 			t.Fatal(err)
 		}
 	}
-	env := []string{"HOME=" + dir, "PATH=" + bin, "TZ=UTC", "TERM=xterm-256color", "COLORTERM=truecolor", "GORACE=atexit_sleep_ms=0"}
+	env := []string{"HOME=" + dir, "PATH=" + bin, "TZ=UTC", "TERM=xterm-256color", "COLORTERM=truecolor"}
 	if f != nil {
 		prefix := strings.ToUpper(f.kind)
 		env = append(env, prefix+"_URL="+f.server.URL, prefix+"_TOKEN="+token)
@@ -132,7 +129,7 @@ func run(t *testing.T, box sandbox, args ...string) output {
 	if strings.Contains(result.stdout+result.stderr, token) {
 		t.Errorf("the token leaked into the output: %+v", result)
 	}
-	if strings.Contains(result.stderr, "panic:") || strings.Contains(result.stderr, "DATA RACE") {
+	if strings.Contains(result.stderr, "blood trap") {
 		t.Errorf("revdeck crashed: %s", result.stderr)
 	}
 	return result

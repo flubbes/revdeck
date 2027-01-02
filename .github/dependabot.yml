@@ -4,9 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # Modules ship in the binaries; only a "fix" makes release-please release them.
+    # Only the tests use Go modules.
     commit-message:
-      prefix: fix
+      prefix: test
       include: scope
   - package-ecosystem: github-actions
     directory: /

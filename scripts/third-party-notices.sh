@@ -1,36 +1,29 @@
 #!/usr/bin/env bash
-# Prints the license texts of Go and every module compiled into the release
-# binaries. Fails when a module ships no license file.
+# Prints the licenses of everything that is compiled into the program: Blood with its packages, and
+# AWS-LC. Needs the packages of `blood pkg fetch`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-notices() { # NAME DIR
-  local files
-  files=$(find "$2" -maxdepth 1 -type f \( -iname 'LICEN[CS]E*' -o -iname 'COPYING*' -o -iname 'NOTICE*' -o -iname 'PATENTS*' \) | LC_ALL=C sort)
-  if ! grep -qiE '/(LICEN[CS]E|COPYING)' <<<"$files"; then
-    echo "no license file for $1 in $2" >&2
-    return 1
-  fi
+section() { # NAME FILE...
   printf '%s\n%s\n' "================================================================================" "$1"
-  while IFS= read -r file; do
+  shift
+  for file; do
     printf '%s\n\n' "--------------------------------------------------------------------------------"
     cat "$file"
     echo
-  done <<<"$files"
+  done
 }
 
-# Homebrew keeps Go's LICENSE next to GOROOT instead of inside it.
-goroot=$(go env GOROOT)
-[[ -f $goroot/LICENSE ]] || goroot=$(dirname "$goroot")
-
-modules=$(for os in darwin linux; do
-  GOOS=$os CGO_ENABLED=0 go list -deps \
-    -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}' ./cmd/revdeck
-done | LC_ALL=C sort -u)
+# A package from elsewhere would need its own license here.
+if grep 'url: ' package.lock | grep -v '"https://github.com/anomalyco/blood.git"' >&2; then
+  echo "unknown license" >&2
+  exit 1
+fi
+blood=$(dirname "$(realpath "$(command -v blood)")")
+awslc=$(find "${XDG_CACHE_HOME:-$HOME/.cache}/blood/v1/pkgs/native" -path '*/licenses/LICENSE.aws-lc' | head -n 1)
+test -n "$awslc"
 
 echo "Revdeck release binaries include the following third-party software."
 echo
-notices "Go standard library and runtime $(go env GOVERSION)" "$goroot"
-while IFS=$'\t' read -r name dir; do
-  notices "$name" "$dir"
-done <<<"$modules"
+section "Blood and its packages" "$blood/LICENSE" "$blood/THIRD-PARTY-NOTICES.md" "$blood/UNICODE-LICENSE.txt"
+section "AWS-LC" "$(dirname "$awslc")"/*

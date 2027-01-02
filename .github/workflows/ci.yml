@@ -80,32 +80,22 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/golangci-lint-${version#v}-linux-amd64" >> "$GITHUB_PATH"
 
-      - name: Check CLI contract
-        run: go test -count=1 ./internal/cli -run '^TestCLIContract'
+      - uses: ./.github/actions/setup-blood
 
-      - name: Check, test and build
+      - name: Check and test
         run: |
+          blood lint
+          blood test --frozen
+          blood pkg lock
           go mod tidy -diff
           go mod verify
           test -z "$(gofmt -l .)"
           golangci-lint run --timeout 10m
-          go test -race -count=1 ./...
-          go build ./...
-          scripts/third-party-notices.sh > /dev/null
-          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -test ./...
-          git diff --exit-code -- go.mod go.sum
-
-      # Weekly only: an outage of GitHub or Codeberg must not block a pull request.
-      - name: Compare the simulated services with the real ones
-        if: github.event_name == 'schedule'
-        env:
-          REVDECK_DRIFT: "1"
-          GITHUB_TOKEN: ${{ github.token }}
-        run: go test -count=1 -run '^(TestSimulationMatchesRealServices|TestRealGitHub)$' -v ./e2e
+          git diff --exit-code
 
   # Random answers, keys and window sizes; a failure logs the seed to repeat it.
   random:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -118,73 +108,37 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: ${{ runner.temp }}/archives
+
+      - name: Unpack the program
+        shell: bash
+        run: |
+          tar -xzf "$RUNNER_TEMP"/archives/revdeck_*_linux_amd64.tar.gz -C "$RUNNER_TEMP" revdeck
+          echo "REVDECK_BIN=$RUNNER_TEMP/revdeck" >> "$GITHUB_ENV"
+
       - name: Test with random input
         env:
           REVDECK_RANDOM_TIME: ${{ github.event_name == 'schedule' && '15m' || '1m' }}
         run: go test -race -count=1 -timeout 40m -v -run '^TestRandom' ./e2e
 
-  # The Blood version, which will replace the Go one. The same black-box tests
-  # run against it, without the parts it does not have yet: Forgejo and the live view.
-  blood:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      BLOOD_CPU: generic # Blood targets AVX2 by default
-      REVDECK_BIN: ${{ github.workspace }}/dist/revdeck
-      NOT_YET: ^TestLive|^TestRandomLive|/^forgejo$
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      # A new version also needs the toolchain line in package.blood and `blood pkg lock`.
-      - name: Install Blood
-        shell: bash
-        run: |
-          version=0.0.30
-          archive="blood-$version-linux-x86_64.tar.gz"
-          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
-          echo "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  $RUNNER_TEMP/$archive" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
-
-      - name: Check, test and build
-        run: |
-          blood pkg fetch
-          blood lint
-          blood test --frozen
-          mkdir -p dist
-          blood build --release --frozen -o "$REVDECK_BIN"
-
-      - name: Run the black-box tests
-        run: go test -count=1 -skip "$NOT_YET|^TestRandom" ./e2e
-
-      - name: Test with random answers
-        env:
-          REVDECK_RANDOM_TIME: ${{ github.event_name == 'schedule' && '5m' || '1m' }}
-        run: go test -count=1 -v -run '^TestRandom' -skip "$NOT_YET" ./e2e
-
-      - name: Read a repository from the real GitHub
+      # Weekly only: an outage of GitHub or Codeberg must not block a pull request.
+      - name: Compare the simulated services with the real ones
         if: github.event_name == 'schedule'
         env:
           REVDECK_DRIFT: "1"
           GITHUB_TOKEN: ${{ github.token }}
-        run: go test -count=1 -run '^TestRealGitHub$' -v ./e2e
+        run: go test -count=1 -run '^(TestSimulationMatchesRealServices|TestRealGitHub)$' -v ./e2e
 
   artifacts:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     uses: ./.github/workflows/artifacts.yml
 
-  # Installs this commit through the Homebrew formula, as if it were released.
+  # Installs the archive of this commit through the Homebrew formula, as if it were released.
   homebrew:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: artifacts
     runs-on: macos-15
     timeout-minutes: 20
     env:
@@ -196,6 +150,16 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: ${{ runner.temp }}/archives
+
       - name: Install, test and start the formula
         shell: bash
         run: |
@@ -204,52 +168,40 @@ jobs:
           brew tap-new --no-git local/revdeck
           tap=$(brew --repository local/revdeck)
           mkdir -p "$tap/Formula"
-          sed "s|url \"https://github.com/flubbes/revdeck.git\"|url \"file://$GITHUB_WORKSPACE\", using: :git|" Formula/revdeck.rb > "$tap/Formula/revdeck.rb"
-          grep -q "file://" "$tap/Formula/revdeck.rb"
+          sed -e "s|url \"https://github.com/flubbes/revdeck.git\"|url \"file://$GITHUB_WORKSPACE\", using: :git|" \
+            -e "s|https://github.com/flubbes/revdeck/releases/download/v#{version}|file://$RUNNER_TEMP/archives|" \
+            Formula/revdeck.rb > "$tap/Formula/revdeck.rb"
+          test "$(grep -c "file://" "$tap/Formula/revdeck.rb")" -eq 2
           brew install --build-from-source local/revdeck/revdeck
           brew test local/revdeck/revdeck
           REVDECK_BIN="$(brew --prefix)/bin/revdeck" go test -count=1 -short ./e2e
 
-  # Security scan. Its results appear under Security > Code scanning.
+  # Security scan of the workflows. Its results appear under Security > Code scanning.
   codeql:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: codeql ${{ matrix.language }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       actions: read
       contents: read
       security-events: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { language: actions, build-mode: none }
-          - { language: go, build-mode: autobuild }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: matrix.language == 'go'
-        with:
-          go-version-file: go.mod
-          cache: false
-
       - uses: github/codeql-action/init@85fbd84f16fa50e45d9220231f4d97196476e3bf # v4.39.7
         with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
+          languages: actions
 
       - uses: github/codeql-action/analyze@85fbd84f16fa50e45d9220231f4d97196476e3bf # v4.39.7
         with:
-          category: /language:${{ matrix.language }}
+          category: /language:actions
 
   # The one required check: it fails unless everything above passed.
   verify:
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [secret-scan, checks, random, blood, artifacts, homebrew, codeql]
+    needs: [secret-scan, checks, random, artifacts, homebrew, codeql]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

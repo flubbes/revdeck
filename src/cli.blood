@@ -1,18 +1,22 @@
 /// Runs one command: reads the settings, finds the repositories and prints the board.
 namespace revdeck
 
-/// Release builds replace it.
-pub const VERSION: str = "development"
+/// release-please raises it.
+pub const VERSION: str = "0.3.4" // x-release-please-version
 
 /// Why the program ends early, with its exit status.
 @derive(Show)
 pub struct Stop { message: str, status: u8 = 1 }
 
-pub fn run(args: Vec<str>) -> u8
-    needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
+/// On a signal the live view is asked to quit, see `stop_on_signal`.
+pub fn run(args: Vec<str>, open_view: std.sync.Channel<terminal.Waker>, quit: std.sync.Atomic<bool>) -> u8
+    needs {
+        http.Client, Cache, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks
+        std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeSys, terminal.TermWakeCtlSys
+    }
 {
     try {
-        command(args)?
+        command(args, open_view, quit)?
     } catch {
         Stop { message, status } => { std.sys.Stdio.eprintln("revdeck: $message"); status }
         Failure { message, .. } => { std.sys.Stdio.eprintln("revdeck: ${clean_message(message)}"); 1 }
@@ -20,8 +24,11 @@ pub fn run(args: Vec<str>) -> u8
     }
 }
 
-priv fn command(args: Vec<str>) -> u8
-    needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
+priv fn command(args: Vec<str>, open_view: std.sync.Channel<terminal.Waker>, quit: std.sync.Atomic<bool>) -> u8
+    needs {
+        http.Client, Cache, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks
+        std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeSys, terminal.TermWakeCtlSys
+    }
     fails { Stop, Failure, std.sys.IoError }
 {
     if args.is_empty() { fail Stop { message: "choose subcommand github|gh or forgejo|fj", status: 2 } }
@@ -34,20 +41,22 @@ priv fn command(args: Vec<str>) -> u8
     let options = Options.parse(args.slice(1, args.len())) catch { Misuse { message } => fail Stop { message, status: 2 } }
     if options.help { std.sys.Stdio.write_out(HELP)?; return 0 }
     if options.version { std.sys.Stdio.write_out("revdeck $VERSION\n")?; return 0 }
-    if args[0].starts_with("f") { fail Stop { message: "forgejo is not part of the Blood version yet" } }
 
-    let (address, token) = connection(options)?
-    let github = GitHub.new(address, token)?
-    let selection = Selection.new(options)?
-    let repositories: Vec<str> = selection.resolve(github)?
+    let kind: Kind = if args[0].starts_with("f") { .Forgejo } else { .GitHub }
+    let (address, token) = connection(kind, options)?
+    let forge = Forge.new(kind, address, token)?
+    let selection = Selection.new(kind, options)?
+    let repositories: Vec<str> = selection.resolve(forge)?
+    let color: bool = !options.no_color && color_allowed()
     if !options.once && !options.json {
         if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Stop { message: "live view needs a terminal; use --once or --json" } }
-        fail Stop { message: "the live view is not part of the Blood version yet; use --once or --json" }
+        live(Session { forge: move forge, desktop: Desktop.new(address), selection: move selection, repositories: move repositories, interval_ns: options.interval_ns.to_u64(), color, sound: !options.no_sound }, open_view, quit)?
+        return 0
     }
     if repositories.is_empty() { fail Stop { message: "no repositories selected" } }
 
     let scope: str = selection.scope(repositories)
-    let board = load(github, repositories)
+    let board = load(forge, repositories)
     let failed: bool = board.errors.len() >= repositories.len()
     if failed {
         for e in board.errors { std.sys.Stdio.eprintln("revdeck: ${clean_message("${e.repository}: ${e.message}")}") }
@@ -56,7 +65,7 @@ priv fn command(args: Vec<str>) -> u8
         std.sys.Stdio.write_out(json(scope, board))?
     } else {
         let view_of = View { scope, board, now: std.sys.Clock.wall() }
-        std.sys.Stdio.write_out("${snapshot(view_of, columns(), !options.no_color && color_allowed())}\n")?
+        std.sys.Stdio.write_out("${snapshot(view_of, columns(), color)}\n")?
     }
     if failed { 1 } else { 0 }
 }
@@ -73,18 +82,21 @@ priv fn without_slash(address: str) -> str {
 
 /// The web address and the token. A token from the environment belongs to the address from the environment,
 /// so it is never sent to another one.
-priv fn connection(options: Options) -> (str, str) needs { std.sys.Env } fails { Stop } {
-    let bound: str = env("GITHUB_URL")
-    if bound.is_empty() { bound = "https://github.com" }
+priv fn connection(kind: Kind, options: Options) -> (str, str) needs { std.sys.Env } fails { Stop } {
+    let (url_name, tokens, label) = match kind {
+        .GitHub => ("GITHUB_URL", ["GH_TOKEN", "GITHUB_TOKEN"].to_vec(), "GH_TOKEN (or GITHUB_TOKEN)")
+        .Forgejo => ("FORGEJO_URL", ["FORGEJO_TOKEN"].to_vec(), "FORGEJO_TOKEN")
+    }
+    let bound: str = env(url_name)
+    if bound.is_empty() && kind == .GitHub { bound = "https://github.com" }
     let address: str = options.url.trim()
     if address.is_empty() { address = bound.clone() }
     let token: str = options.token.trim()
     if token.is_empty() {
-        token = env("GH_TOKEN")
-        if token.is_empty() { token = env("GITHUB_TOKEN") }
-        if token.is_empty() { fail Stop { message: "GH_TOKEN (or GITHUB_TOKEN) is required (or pass --token)" } }
-        if without_slash(bound) != without_slash(address) {
-            fail Stop { message: "--url differs from GITHUB_URL; set GITHUB_URL and GH_TOKEN (or GITHUB_TOKEN) together for this instance" }
+        for name in tokens { if token.is_empty() { token = env(name) } }
+        if token.is_empty() { fail Stop { message: "$label is required (or pass --token)" } }
+        if !bound.is_empty() && without_slash(bound) != without_slash(address) {
+            fail Stop { message: "--url differs from $url_name; set $url_name and $label together for this instance" }
         }
     }
     (address, token)
@@ -94,13 +106,14 @@ priv fn connection(options: Options) -> (str, str) needs { std.sys.Env } fails {
 pub struct Selection { org: str, whole_org: bool, team: Option<str>, repos: Vec<str> }
 
 /// Flags replace the environment; there, single repositories win over a team, and a team over the organization.
-pub fn Selection.new(options: Options) -> Selection needs { std.sys.Env } fails { Stop } {
+pub fn Selection.new(kind: Kind, options: Options) -> Selection needs { std.sys.Env } fails { Stop } {
+    let prefix: str = std.text.ascii_upper_str(kind.name())
     let org: str = (options.org ?? "").trim()
-    if org.is_empty() { org = env("GITHUB_ORG") }
+    if org.is_empty() { org = env("${prefix}_ORG") }
     let s = Selection { org, whole_org: options.org.is_some(), team: options.team.clone(), repos: options.repos.clone() }
     if !s.whole_org && s.team.is_none() && s.repos.is_empty() {
-        let team: str = env("GITHUB_TEAM")
-        s.repos = split_list(env("GITHUB_REPOS"))
+        let team: str = env("${prefix}_TEAM")
+        s.repos = split_list(env("${prefix}_REPOS"))
         if s.repos.is_empty() && !team.is_empty() { s.team = .Some(team) }
         s.whole_org = s.repos.is_empty() && s.team.is_none()
     }
@@ -119,16 +132,19 @@ pub fn Selection.new(options: Options) -> Selection needs { std.sys.Env } fails 
     s
 }
 
+/// Whether repositories can appear and disappear while the program runs.
+pub fn Selection.has_discovery(s: Selection) -> bool { s.whole_org || s.team.is_some() }
+
 /// The selected repositories as `owner/name`, each once and sorted.
-priv fn Selection.resolve(s: Selection, g: GitHub) -> Vec<str> needs { http.Client, std.sys.Clock } fails { Failure } {
+pub fn Selection.resolve(s: Selection, f: Forge) -> Vec<str> needs { http.Client, Cache, std.sys.Clock } fails { Failure } {
     // By name in lower case, because upper and lower case mean the same repository.
     let found: Map<str, str> = Map.new()
     let discovered: Vec<Repository> = []
     if s.whole_org {
-        discovered = g.org_repositories(s.org) catch { f => fail Failure { message: "list repositories of ${s.org}: ${f.message}" } }
+        discovered = f.org_repositories(s.org) catch { e => fail Failure { message: "list repositories of ${s.org}: ${e.message}" } }
     }
     if s.team is .Some(team) {
-        discovered = g.team_repositories(s.org, team) catch { f => fail Failure { message: "list team repositories of ${s.org}/$team: ${f.message}" } }
+        discovered = f.team_repositories(s.org, team) catch { e => fail Failure { message: "list team repositories of ${s.org}/$team: ${e.message}" } }
     }
     for repository in discovered { if repository.has_board() { add(mut found, repository.full()) } }
     for given in s.repos {
@@ -215,7 +231,7 @@ struct JsonBoard { scope: str, fetched_at: str, items: Vec<JsonItem>, errors: Ve
 pub fn json(scope: str, board: Board) -> str {
     let out = JsonBoard {
         scope: scope.clone()
-        fetched_at: std.time.format_rfc3339(board.fetched_at)
+        fetched_at: match board.fetched_at { .Some(at) => std.time.format_rfc3339(at), .None => "" }
         items: [JsonItem {
             stale_approval: i.stale_approval
             changes_requested: i.changes_requested
