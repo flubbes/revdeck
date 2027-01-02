@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/flubbes/revdeck/compare/v0.3.4...v0.4.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* the binaries need macOS 15, or Linux with glibc 2.34, or newer; Alpine also needs gcompat
+
+### Features
+
+* rewrite Revdeck in Blood ([714fb05](https://github.com/flubbes/revdeck/commit/714fb055abd4d4558bc33bbcba59a8922f356e31))
+
 ## [0.3.4](https://github.com/flubbes/revdeck/compare/v0.3.3...v0.3.4) (2027-01-01)
 
 

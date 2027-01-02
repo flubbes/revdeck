@@ -2,7 +2,7 @@
 namespace revdeck
 
 /// release-please raises it.
-pub const VERSION: str = "0.3.4" // x-release-please-version
+pub const VERSION: str = "0.4.0" // x-release-please-version
 
 /// Why the program ends early, with its exit status.
 @derive(Show)
