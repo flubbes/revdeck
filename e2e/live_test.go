@@ -1,12 +1,15 @@
 package e2e
 
 import (
+	endian "encoding/binary"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -71,7 +74,7 @@ func startLive(t *testing.T, box sandbox, width, height int, args ...string) *te
 		<-term.done
 		_ = file.Close()
 		_ = term.screen.Close()
-		if out := term.output(); strings.Contains(out, "panic:") || strings.Contains(out, "DATA RACE") {
+		if out := term.output(); strings.Contains(out, "blood trap") {
 			t.Errorf("revdeck crashed:\n%s", out)
 		} else if strings.Contains(out, token) {
 			t.Error("the token leaked to the screen")
@@ -146,8 +149,7 @@ func (term *terminal) waitExitWithin(limit time.Duration, code int) {
 	case <-term.done:
 	case <-time.After(limit):
 		screen := term.text()
-		// Go answers SIGQUIT with the stack of every goroutine.
-		_ = term.cmd.Process.Signal(syscall.SIGQUIT)
+		_ = term.cmd.Process.Kill()
 		<-term.done
 		term.t.Fatalf("still running after %v:\n%s\n%s", limit, screen, last(term.output(), 20000))
 	}
@@ -349,6 +351,218 @@ func TestLiveRefreshesByItself(t *testing.T) {
 			t.Errorf("sound in spite of --no-sound: %q", sounds)
 		}
 	})
+}
+
+// Repositories come and go while the program runs.
+func TestLiveFindsNewRepositories(t *testing.T) {
+	bothForges(t, func(t *testing.T, kind string) {
+		// An organization without repositories is not an error here: some may appear.
+		f, box := liveForge(t, kind)
+		f.repos[0].archived = true
+		term := startLive(t, box, 120, 20, kind, "--org", "acorn", "--interval", "1h")
+		term.waitFor("No open pull requests.")
+		term.waitFor("acorn · 0 Repos")
+
+		f.change(func() { f.repos = append(f.repos, &repo{name: "acorn/beta", pulls: numbered(1)}) })
+		term.press("r")
+		term.waitFor("Change 1")
+		term.waitFor("acorn · 1 Repo ")
+
+		// The known repositories are still read when the search for others fails.
+		f.change(func() {
+			f.repos[1].pulls = numbered(2)
+			f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.HasSuffix(r.URL.Path, "/orgs/acorn/repos") {
+					w.WriteHeader(403)
+					return true
+				}
+				return false
+			}
+		})
+		term.press("r")
+		term.waitFor("Change 2")
+		eventually(t, "the chime for #2", func() bool { return len(box.log(t, "sound")) == 1 })
+		term.waitFor("⚠ 1 error · discovery: list repositories of acorn:")
+		if strings.Contains(term.text(), "stale") {
+			t.Errorf("rows of a loaded repository are stale:\n%s", term.text())
+		}
+
+		f.change(func() { f.hook, f.repos = nil, f.repos[:1] })
+		term.press("r")
+		term.waitFor("acorn · 0 Repos")
+		term.waitFor("No open pull requests.")
+		term.press("q")
+		term.waitExit(0)
+		if sounds := box.log(t, "sound"); len(sounds) != 1 {
+			t.Errorf("sounds %q, want one", sounds)
+		}
+	})
+}
+
+// Keys work while an answer is missing, and a refresh asked for meanwhile follows.
+func TestLiveKeysWhileLoading(t *testing.T) {
+	bothForges(t, func(t *testing.T, kind string) {
+		f, box := liveForge(t, kind, numbered(3)...)
+		term := startLive(t, box, 120, 20, liveArgs(f)...)
+		term.waitFor("Change 1")
+		release := make(chan struct{})
+		f.change(func() {
+			f.hook = func(http.ResponseWriter, *http.Request) bool { <-release; return false }
+		})
+		term.press("r")
+		term.waitFor("loading …")
+		term.press("G")
+		term.waitFor("Selected: acorn/alpha #1 ")
+		term.press("rrr")
+		term.press("g")
+		term.waitFor("Selected: acorn/alpha #3 ")
+		before := f.count("/pulls?")
+		f.change(func() { f.hook = nil })
+		close(release)
+		term.waitUntil("the end of loading", func(s string) bool { return !strings.Contains(s, "loading …") })
+		eventually(t, "one more load", func() bool { return f.count("/pulls?") == before+1 })
+		term.press("q")
+		term.waitExit(0)
+	})
+}
+
+// xdg-open may run as long as the browser it starts.
+func TestLiveBrowserMayTakeLong(t *testing.T) {
+	t.Parallel()
+	f, box := liveForge(t, "github", numbered(2)...)
+	for _, name := range []string{"open", "xdg-open"} {
+		script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> '%s/browser'\nexec /bin/sleep 30\n", box.dir)
+		if err := os.WriteFile(filepath.Join(box.dir, "bin", name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	term := startLive(t, box, 120, 20, liveArgs(f)...)
+	term.waitFor("Selected: acorn/alpha #2 ")
+	term.press("o")
+	eventually(t, "the first page", func() bool { return len(box.log(t, "browser")) == 1 })
+	term.press("jo")
+	eventually(t, "the second page", func() bool { return len(box.log(t, "browser")) == 2 })
+	f.change(func() { f.repos[0].pulls = numbered(3) })
+	term.press("r")
+	eventually(t, "the chime", func() bool { return len(box.log(t, "sound")) == 1 })
+	term.press("q")
+	term.waitExit(0)
+}
+
+func TestLiveFailingDesktopTools(t *testing.T) {
+	t.Parallel()
+	f, box := liveForge(t, "github", numbered(1)...)
+	for _, name := range []string{"open", "xdg-open", "afplay", "paplay"} {
+		if err := os.WriteFile(filepath.Join(box.dir, "bin", name), []byte("#!/bin/sh\necho noise; echo noise >&2; exit 3\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	term := startLive(t, box, 120, 20, liveArgs(f)...)
+	term.waitFor("Change 1")
+	term.press("o")
+	term.waitFor("Open failed: ")
+	term.press("\x1b")
+	term.waitFor("Selected: acorn/alpha #1 ") // Escape clears the message
+	f.change(func() { f.repos[0].pulls = numbered(2) })
+	term.press("r")
+	term.waitFor("Sound failed: ")
+	if strings.Contains(term.text(), "noise") {
+		t.Errorf("output of a desktop tool on the screen:\n%s", term.text())
+	}
+	term.press("q")
+	term.waitExit(0)
+}
+
+// The sound is a real WAV file in the cache, and a damaged one is written again.
+func TestLiveSoundFile(t *testing.T) {
+	t.Parallel()
+	f, box := liveForge(t, "forgejo", numbered(1)...)
+	cache := filepath.Join(box.dir, ".cache")
+	if runtime.GOOS == "darwin" {
+		cache = filepath.Join(box.dir, "Library", "Caches")
+	}
+	file := filepath.Join(cache, "revdeck", "new-pr-v1.wav")
+	term := startLive(t, box, 120, 20, liveArgs(f)...)
+	term.waitFor("Change 1")
+	for round := 1; round <= 2; round++ {
+		f.change(func() { f.repos[0].pulls = numbered(round + 1) })
+		term.press("r")
+		eventually(t, "the chime", func() bool { return len(box.log(t, "sound")) == round })
+		if played := box.log(t, "sound")[round-1]; played != file+" " {
+			t.Errorf("played %q, want %q", played, file)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data) < 44 || string(data[:4]) != "RIFF" || string(data[8:16]) != "WAVEfmt " || string(data[36:40]) != "data" ||
+			binary32(data[4:]) != len(data)-8 || binary32(data[40:]) != len(data)-44 || binary32(data[24:]) != 44100 {
+			t.Errorf("round %d: no WAV file: %d bytes, %q", round, len(data), data[:min(44, len(data))])
+		}
+		if err := os.WriteFile(file, data[:len(data)/2], 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Dir(file))
+	if err != nil || len(entries) != 1 {
+		t.Errorf("files left in the cache: %v, %v", entries, err)
+	}
+	term.press("q")
+	term.waitExit(0)
+}
+
+func binary32(data []byte) int { return int(endian.LittleEndian.Uint32(data)) }
+
+// A program that was paused draws everything again, because the shell wrote over it.
+func TestLiveContinuesAfterPause(t *testing.T) {
+	t.Parallel()
+	f, box := liveForge(t, "forgejo", numbered(2)...)
+	term := startLive(t, box, 120, 20, liveArgs(f)...)
+	term.waitFor("Change 1")
+	before := term.text()
+	term.mu.Lock()
+	_, _ = term.screen.Write([]byte("\x1b[2J\x1b[Hshell output"))
+	term.mu.Unlock()
+	_ = term.cmd.Process.Signal(syscall.SIGTSTP)
+	time.Sleep(100 * time.Millisecond) // continuing at once would cancel the pause
+	_ = term.cmd.Process.Signal(syscall.SIGCONT)
+	term.waitUntil("the same picture again", func(s string) bool { return s == before })
+	term.press("j")
+	term.waitFor("Selected: acorn/alpha #1 ")
+	term.press("q")
+	term.waitExit(0)
+}
+
+// Without its terminal the program must not keep running, also if it was
+// started to survive the end of its shell.
+func TestLiveEndsWithItsTerminal(t *testing.T) {
+	for name, start := range map[string]string{"plain": `exec "$@"`, "nohup": `trap "" HUP; exec "$@"`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, box := liveForge(t, "forgejo", numbered(2)...)
+			box.ready()
+			cmd := exec.Command("/bin/sh", append([]string{"-c", start, "sh", binary}, liveArgs(f)...)...)
+			cmd.Env = box.env
+			file, err := pty.StartWithSize(cmd, size(120, 20))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var seen strings.Builder
+			for buffer := make([]byte, 4096); !strings.Contains(seen.String(), "quit"); {
+				n, err := file.Read(buffer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				seen.Write(buffer[:n])
+			}
+			_ = file.Close()
+			ended := time.AfterFunc(5*time.Second, func() { _ = cmd.Process.Kill() })
+			_ = cmd.Wait()
+			if !ended.Stop() {
+				t.Error("still running without a terminal")
+			}
+		})
+	}
 }
 
 func TestLiveOutageKeepsRows(t *testing.T) {

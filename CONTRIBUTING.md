@@ -20,23 +20,22 @@
 Tests use synthetic HTTP servers. No Forgejo or GitHub account or token is needed.
 
 ```sh
-go mod tidy -diff
-go mod verify
-gofmt -l .
-go vet ./...
+blood pkg fetch
+blood lint
+blood test
+go test -count=1 ./e2e
 golangci-lint run
-go test -race -count=1 ./...
-go build -trimpath ./...
-govulncheck -test ./...
 gitleaks git --redact --log-opts=HEAD .
 gitleaks dir --redact .
 ```
 
-Formatting should produce no filenames. The Gitleaks commands scan history and the working tree.
+The Gitleaks commands scan history and the working tree.
 
-The tests in `e2e` start the finished program against a simulated GitHub and
-Forgejo, the live view included, and use none of its Go code. They can test any
-build: `REVDECK_BIN=/path/to/revdeck go test ./e2e`. `-short` leaves out the
+Revdeck is written in [Blood](https://github.com/anomalyco/blood); the code and its unit tests are in `src`.
+The tests in `e2e` are written in Go, because they look at the program only from
+the outside: they start it against a simulated GitHub and Forgejo, the live view
+included. They build it first, or test any other build:
+`REVDECK_BIN=/path/to/revdeck go test ./e2e`. `-short` leaves out the
 20 second timeout. CI compares the simulation with GitHub and Codeberg every
 week; run `REVDECK_DRIFT=1 go test -run TestSimulation ./e2e` to do it yourself.
 
@@ -45,22 +44,10 @@ Random answers, keys and window sizes run for two seconds by default;
 logs the seed: `REVDECK_RANDOM_SEED=…` sends the same inputs again, although
 their timing can differ.
 
-CI runs the black-box tests against the release archive of every platform and
-against a Homebrew installation. The release publishes exactly the archives that passed in its pull request.
-
-### The Blood version
-
-Revdeck is moving from Go to [Blood](https://github.com/anomalyco/blood). The
-new version is in `src` and can show GitHub with `--once` and `--json` so far.
-Releases still contain the Go version. The black-box tests check both versions
-in the same way:
-
-```sh
-blood lint
-blood test
-blood build --release -o dist/revdeck
-REVDECK_BIN=$PWD/dist/revdeck go test -skip '^TestLive|^TestRandomLive|/^forgejo$' ./e2e
-```
+CI builds the release archives with [build-archive.sh](scripts/build-archive.sh)
+and runs the black-box tests against the one of every platform and against a
+Homebrew installation. The release publishes exactly the archives that passed in
+its pull request.
 
 ## Reviewing forks
 
@@ -79,7 +66,7 @@ See the commit check in [ci.yml](.github/workflows/ci.yml) for the accepted type
 
 Releases use [release-please](https://github.com/googleapis/release-please) and
 Conventional Commits. Release Please opens or updates a release pull request
-with the next version, `CHANGELOG.md`, and the Homebrew formula tag. Merging it
+with the next version in the program, `CHANGELOG.md` and the Homebrew formula. Merging it
 creates the version tag and a draft GitHub release; the release workflow
 attaches the macOS and Linux archives that the release pull request built and
 tested, with checksums, and publishes the release. Nothing is built again on `main`. Maintainers configure the `RELEASE_PLEASE_TOKEN` secret with a

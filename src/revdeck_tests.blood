@@ -45,3 +45,197 @@ test "only this computer may be reached without https" {
         assert (try check_instance("github", address)).is_err()
     }
 }
+
+priv const START: std.time.Timestamp = std.time.Timestamp { ns: 1_800_000_000_000_000_000 }
+
+priv fn later(minutes: i64) -> std.time.Timestamp { std.time.Timestamp { ns: START.ns + minutes * 60_000_000_000 } }
+
+priv fn pull_of(repository: str, number: i64) -> Item {
+    Item {
+        repository: repository.clone(), number, title: "Change $number", url: "https://forge.test/$repository/pulls/$number", author: "ann"
+        draft: false, mergeable: .None, additions: 0, deletions: 0, changed_files: 0, commits: 1
+        assignees: [], reviewers: [], approvers: [], stale_approval: false, changes_requested: false
+        created: "", updated: "", updated_at: .Some(START)
+    }
+}
+
+/// A load of `a/b` with these pull requests.
+priv fn loaded(numbers: Vec<i64>, at: std.time.Timestamp) -> Board {
+    Board { items: [pull_of("a/b", n) for n in numbers], errors: [], fetched_at: .Some(at), loaded: ["a/b"] }
+}
+
+priv fn outage(repository: str, at: std.time.Timestamp) -> Board {
+    Board { items: [], errors: [RepositoryError { repository: repository.clone(), message: "offline" }], fetched_at: .Some(at), loaded: [] }
+}
+
+priv fn empty_view() -> View {
+    View { scope: "a/b", board: Board { items: [], errors: [], fetched_at: .None, loaded: [] }, now: START, loading: true }
+}
+
+priv fn numbers_of(v: View) -> Vec<i64> { [item.number for item in v.board.items] }
+
+test "pull requests with the same priority: newest first, then by name and number" {
+    let items: Vec<Item> = [pull_of("a/b", 2), pull_of("a/a", 3), pull_of("a/a", 1), pull_of("a/c", 1), pull_of("a/d", 1)]
+    items[3].updated_at = .Some(later(1))
+    items[4].updated_at = .None
+    items.sort_by { a, b => compare(a, b) }
+    assert ["${i.repository}#${i.number}" for i in items] == ["a/c#1", "a/a#1", "a/a#3", "a/b#2", "a/d#1"]
+}
+
+test "the selection stays on its pull request, or near its place" {
+    let v = empty_view()
+    let known: Set<str> = Set.new()
+    let _ = v.update(loaded([1, 2, 3, 4], START), mut known)
+    let _ = v.press('j', 0, 20)
+    assert v.board.items[v.selected].number == 2
+    let _ = v.update(loaded([0, 1, 2, 3, 4], later(1)), mut known)
+    assert v.board.items[v.selected].number == 2
+    let _ = v.update(loaded([1, 3, 4], later(2)), mut known)
+    assert v.board.items[v.selected].number == 4
+    let _ = v.update(loaded([1], later(3)), mut known)
+    assert v.selected == 0
+    let _ = v.update(loaded([], later(4)), mut known)
+    assert v.selected == 0
+    assert v.press('o', 0, 20).is_none()
+}
+
+test "an outage keeps the rows and the time of their last load" {
+    let v = empty_view()
+    let known: Set<str> = Set.new()
+    let _ = v.update(loaded([1, 2], START), mut known)
+    let _ = v.update(outage("a/b", later(1)), mut known)
+    let _ = v.update(outage("a/b", later(2)), mut known)
+    assert numbers_of(v) == [1, 2]
+    assert v.stale.lookup("a/b") == .Some(START)
+    // A failed search for repositories is no outage of the known ones.
+    let searched = loaded([1], later(3))
+    searched.errors.push(RepositoryError { repository: "discovery", message: "offline" })
+    let _ = v.update(move searched, mut known)
+    assert numbers_of(v) == [1]
+    assert v.stale.is_empty()
+    // A repository that is no longer selected takes its rows with it.
+    let _ = v.update(Board { items: [], errors: [], fetched_at: .Some(later(4)), loaded: [] }, mut known)
+    assert numbers_of(v).is_empty()
+}
+
+test "only really new pull requests ring" {
+    let v = empty_view()
+    let known: Set<str> = Set.new()
+    assert !v.update(outage("a/b", START), mut known)
+    assert !v.update(loaded([1], later(1)), mut known)
+    assert !v.update(loaded([1], later(2)), mut known)
+    assert v.update(loaded([1, 2, 3], later(3)), mut known)
+    assert !v.update(outage("a/b", later(4)), mut known)
+    assert !v.update(loaded([1, 2], later(5)), mut known)
+    assert !v.update(loaded([], later(6)), mut known)
+    // Also the first one in a repository that had none.
+    assert v.update(loaded([4], later(7)), mut known)
+}
+
+test "keys move the selection and the list follows" {
+    let v = empty_view()
+    let known: Set<str> = Set.new()
+    let _ = v.update(loaded([i for i in 1i64..=30], START), mut known)
+    // 17 lines have room for 10 pull requests.
+    let steps: Vec<(u32, u64, u64)> = [
+        ('k', 0, 0), ('j', 1, 0), (terminal.KEY_DOWN, 2, 0), (terminal.KEY_PAGE_DOWN, 12, 3), (terminal.KEY_UP, 11, 3)
+        ('G', 29, 20), ('j', 29, 20), (terminal.KEY_PAGE_UP, 19, 19), (terminal.KEY_PAGE_UP, 9, 9), (terminal.KEY_PAGE_UP, 0, 0)
+        (terminal.KEY_END, 29, 20), ('g', 0, 0), ('x', 0, 0)
+    ]
+    for (key, selected, offset) in steps {
+        assert v.press(key, 0, 17).is_none()
+        v.keep_visible(17)
+        assert (v.selected, v.offset) == (selected, offset)
+    }
+    let _ = v.press('G', 0, 17)
+    v.keep_visible(17)
+    // A larger terminal fills up, a tiny one still shows the selected line.
+    v.keep_visible(27)
+    assert v.offset == 10
+    v.keep_visible(1)
+    assert v.offset == 29
+}
+
+test "modifiers make another key" {
+    let v = empty_view()
+    assert v.press('q', 0, 20) is .Some(.Quit)
+    assert v.press('c', terminal.MOD_CTRL, 20) is .Some(.Quit)
+    assert v.press('c', 0, 20).is_none()
+    assert v.press('q', terminal.MOD_CTRL, 20).is_none()
+    assert v.press('q', terminal.MOD_ALT, 20).is_none()
+    assert v.press('r', 0, 20) is .Some(.Refresh)
+}
+
+test "every line of every screen has the same width" {
+    for count in [0i64, 1, 12] {
+        for failed in [false, true] {
+            let v = empty_view()
+            let known: Set<str> = Set.new()
+            let board = loaded([i for i in 1i64..=count], START)
+            if failed { board.errors.push(RepositoryError { repository: "a/c", message: "日本語 is offline" }) }
+            let _ = v.update(move board, mut known)
+            for width in 1u64..=90 {
+                for height in [1u64, 4, 7, 9, 24] {
+                    let lines = provide { std.sys.Clock.Fixed } { v.screen(width, height) }
+                    assert lines.len() == std.num.min(height, std.num.max(height, if failed { 9 } else { 8 }))
+                    for line in lines { assert std.text.str_width(paint(line, false)) == std.num.max(width, 20) }
+                }
+            }
+        }
+    }
+}
+
+test "only pages of the forge are opened" {
+    for (address, page) in [
+        ("https://forge.test", "https://forge.test/a/b/pulls/1"), ("https://forge.test/git/", "https://FORGE.test/git/a/b/pulls/1")
+        ("http://127.0.0.1:3000", "http://127.0.0.1:3000/a?b=c@d#e")
+    ] { assert is_page_of(address, page) }
+    for page in [
+        "", "forge.test/a", "http://forge.test/a", "https://forge.test.evil.test/a", "https://evil.test/forge.test", "https://forge.test:444/a"
+        "https://forge.test@evil.test/a", "https://user@forge.test/a", "https://forge.test\\@evil.test/", "javascript:alert(1)", "file:///etc/passwd"
+        "-a https://forge.test/a", "https://forge.test/a\n--flag", "https:///a", "//forge.test/a", "https://forge.test?x=@evil.test", "--help"
+    ] { assert !is_page_of("https://forge.test", page) }
+}
+
+test "the sound is quiet, without a click and not silent" {
+    let wav: Vec<u8> = chime()
+    let count: u64 = (wav.len() - 44) / 2
+    assert count == 31752
+    let levels: Vec<i64> = []
+    for i in 0..count {
+        let raw: i64 = wav[44 + 2 * i].to_i64() + wav[45 + 2 * i].to_i64() * 256
+        levels.push(if raw > 32767 { raw - 65536 } else { raw })
+    }
+    let peak: i64 = 0
+    let jump: i64 = 0
+    for i in 1..count {
+        peak = std.num.max(peak, levels[i].abs())
+        jump = std.num.max(jump, (levels[i] - levels[i - 1]).abs())
+    }
+    assert peak == 9830
+    assert levels[0] == 0 && levels[count - 1].abs() < 5
+    assert jump < 3000
+}
+
+priv fn kept(etag: str, size: u64) -> Kept {
+    Kept { etag: etag.clone(), link: "next", total: 7, body: std.bytes.Bytes.into_vec(std.bytes.Bytes.zeroed(size)) }
+}
+
+test "answers are kept until there are too many" {
+    provide { Cache.Memory } {
+        Cache.keep("a", kept("1", 10))
+        assert Cache.answer("a") is .Some(found) && found.etag == "1" && found.link == "next" && found.body.len() == 10
+        // Without an ETag the old answer is no longer valid either.
+        Cache.keep("a", kept("", 10))
+        assert Cache.answer("a").is_none()
+        for i in 0..5 { Cache.keep("big$i", kept("1", 16 * 1024 * 1024)) }
+        assert Cache.answer("big0").is_none()
+        assert Cache.answer("big4").is_some()
+        Cache.keep("huge", kept("1", 65 * 1024 * 1024))
+        assert Cache.answer("huge").is_none()
+        Cache.keep_count("x", 3)
+        assert Cache.count("x") == .Some(3)
+        for i in 0..4096 { Cache.keep_count("n$i", 1) }
+        assert Cache.count("x").is_none()
+    }
+}

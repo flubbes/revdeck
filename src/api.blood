@@ -21,10 +21,56 @@ pub struct Failure {
 
 pub struct Api { base: str, scheme: str, token: str, headers: Vec<(str, str)> }
 
-pub struct Answer<T> { value: T, link: str }
+/// `total` is the length of the whole list, or 0 if the server does not say it.
+pub struct Answer<T> { value: T, link: str, total: u64 }
+
+/// What a refresh can use again.
+pub shareable service Cache {
+    fn answer(url: str) -> Option<Kept>
+    /// Replaces or, without an ETag, forgets the answer.
+    fn keep(url: str, move answer: Kept)
+    fn count(path: str) -> Option<i64>
+    fn keep_count(path: str, count: i64)
+}
+
+/// An answer that the server can confirm with a short "not modified".
+pub struct Kept { etag: str, link: str, total: u64, body: Vec<u8> }
+
+priv struct Store { answers: Map<str, Kept>, bytes: u64, counts: Map<str, i64> }
+
+priv const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_COUNTS: u64 = 4096
+
+pub layer Cache.Memory: Cache {
+    let store: std.sync.Mutex<Store> = std.sync.Mutex.new(Store { answers: Map.new(), bytes: 0, counts: Map.new() })
+
+    fn answer(url: str) -> Option<Kept> { store.with { mut s => s.answers.lookup(url) } }
+    fn keep(url: str, move answer: Kept) { store.with { mut s => s.keep(url, move answer) } }
+    fn count(path: str) -> Option<i64> { store.with { mut s => s.counts.lookup(path) } }
+    fn keep_count(path: str, count: i64) {
+        store.with { mut s =>
+            if s.counts.len() >= MAX_COUNTS { s.counts.clear() }
+            s.counts.insert(path.clone(), count)
+        }
+    }
+}
+
+priv fn Store.keep(mut s: Store, url: str, move answer: Kept) {
+    if s.answers.remove(url) is .Some(old) { s.bytes -= old.body.len() }
+    let size: u64 = answer.body.len()
+    if answer.etag.is_empty() || size > MAX_CACHE_BYTES { return }
+    // Clearing everything also drops closed pull requests; the next refresh fills the cache again.
+    if s.bytes + size > MAX_CACHE_BYTES {
+        s.answers.clear()
+        s.bytes = 0
+    }
+    s.bytes += size
+    s.answers.insert(url.clone(), move answer)
+}
 
 /// Checks a forge web address. The messages never repeat it because it may contain credentials.
 pub fn check_instance(name: str, address: str) -> std.url.Url fails { Failure } {
+    if address.is_empty() { fail Failure { message: "$name url is required" } }
     let url = std.url.parse(address) catch { _ => fail Failure { message: "invalid $name url" } }
     if url.scheme != "http" && url.scheme != "https" {
         fail Failure { message: "$name url must use http or https" }
@@ -47,7 +93,7 @@ priv fn is_loopback(host: str) -> bool {
 
 /// The decoded answer to a GET request. A short outage is tried again, a timeout or a refusal is not.
 pub fn Api.get<T: std.Json>(api: Api, path: str, query: str) -> Answer<T>
-    needs { http.Client, std.sys.Clock } fails { Failure }
+    needs { http.Client, Cache, std.sys.Clock } fails { Failure }
 {
     for pause in RETRY_PAUSES_MS {
         match move (try api.once<T>(path, query)) {
@@ -60,24 +106,36 @@ pub fn Api.get<T: std.Json>(api: Api, path: str, query: str) -> Answer<T>
 }
 
 priv fn Api.once<T: std.Json>(api: Api, path: str, query: str) -> Answer<T>
-    needs { http.Client, std.sys.Clock } fails { Failure }
+    needs { http.Client, Cache, std.sys.Clock } fails { Failure }
 {
-    let request = api.request("${api.base}$path$query")?
+    let url: str = "${api.base}$path$query"
+    let kept: Option<Kept> = Cache.answer(url)
+    let request = api.request(url, match kept { .Some(k) => k.etag.clone(), .None => "" })?
     let response = http.Client.execute(request) catch { e => fail unreachable(e, path) }
-    if response.status < 200 || response.status >= 300 { fail api.refusal(response, path) }
-    let value = std.json.decode_bytes<T>(response.bytes()) catch {
-        bad => fail Failure { message: "decode $path: ${bad.format()}" }
+    if response.status == 304 {
+        // GitHub leaves out the Link header here, so it has to come from the first answer.
+        if kept is .Some(k) { return Answer { value: decode<T>(k.body, path)?, link: k.link.clone(), total: k.total } }
     }
-    Answer { value, link: std.text.join(response.headers.get_all("Link"), ",") }
+    if response.status < 200 || response.status >= 300 { fail api.refusal(response, path) }
+    let value = decode<T>(response.bytes(), path)?
+    let link: str = std.text.join(response.headers.get_all("Link"), ",")
+    let total: u64 = std.num.max(number(response, "X-Total-Count") ?? 0, 0).to_u64()
+    Cache.keep(url, Kept { etag: response.header("ETag") ?? "", link: link.clone(), total, body: response.bytes().to_vec() })
+    Answer { value, link, total }
 }
 
-priv fn Api.request(api: Api, url: str) -> http.ClientRequest fails { Failure } {
+priv fn decode<T: std.Json>(body: [u8], path: str) -> T fails { Failure } {
+    std.json.decode_bytes<T>(body) catch { bad => fail Failure { message: "decode $path: ${bad.format()}" } }
+}
+
+priv fn Api.request(api: Api, url: str, etag: str) -> http.ClientRequest fails { Failure } {
     let request = http.ClientRequest.get(url)
         .with_max_response_bytes(MAX_ANSWER_BYTES)
         .with_timeout(http.ClientTimeout { connect_ms: TIMEOUT_MS, headers_ms: TIMEOUT_MS, total_ms: TIMEOUT_MS, idle_ms: TIMEOUT_MS })
     try {
         request = (move request).with_header("User-Agent", "revdeck")?
         for (name, value) in api.headers { request = (move request).with_header(name, value)? }
+        if !etag.is_empty() { request = (move request).with_header("If-None-Match", etag)? }
         (move request).with_header("Authorization", "${api.scheme} ${api.token}")?
     } catch { _ => fail Failure { message: "the token contains characters that no HTTP header can hold" } }
 }

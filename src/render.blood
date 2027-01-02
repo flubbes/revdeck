@@ -2,23 +2,32 @@
 namespace revdeck
 
 @derive(Copy, Eq)
-pub enum Style { Plain, Bold, Coral, Amber, Cyan, Green, Red, Added, Removed, Muted, Line }
+pub enum Style { Plain, Bold, Coral, Amber, Cyan, Green, Red, Added, Removed, Muted, Line, Selected }
 
-/// The terminal codes that turn `s` on, as true colors.
-priv fn Style.codes(s: Style) -> str {
+/// The color of `s` as 0xrrggbb, or nothing for the terminal's own.
+pub fn Style.color(s: Style) -> Option<u32> {
     match s {
-        .Plain => ""
-        .Bold => "1"
-        .Coral => "1;38;2;255;122;89"
-        .Amber => "1;38;2;229;192;123"
-        .Cyan => "1;38;2;121;199;197"
-        .Green => "1;38;2;132;193;134"
-        .Red => "1;38;2;212;122;122"
-        .Added => "38;2;132;193;134"
-        .Removed => "38;2;212;122;122"
-        .Muted => "38;2;138;143;152"
-        .Line => "38;2;121;199;197"
+        .Plain | .Bold => .None
+        .Coral => .Some(0xff7a59)
+        .Amber => .Some(0xe5c07b)
+        .Cyan | .Line => .Some(0x79c7c5)
+        .Green | .Added => .Some(0x84c186)
+        .Red | .Removed => .Some(0xd47a7a)
+        .Muted => .Some(0x8a8f98)
+        .Selected => .Some(0xffffff)
     }
+}
+
+/// The background of the selected row.
+pub const SELECTED_BACKGROUND: u32 = 0x17334f
+
+pub fn Style.is_bold(s: Style) -> bool { !(s is .Plain | .Added | .Removed | .Muted | .Line) }
+
+/// The terminal codes that turn `s` on, as true colors. Only the live view has a selected row.
+priv fn Style.codes(s: Style) -> str {
+    let bold: str = if s.is_bold() { "1" } else { "" }
+    let .Some(rgb) = s.color() else { return bold }
+    "${if s.is_bold() { "1;" } else { "" }}38;2;${rgb >> 16};${(rgb >> 8) & 0xff};${rgb & 0xff}"
 }
 
 pub struct Span { text: str, style: Style }
@@ -58,8 +67,22 @@ pub fn paint(spans: Vec<Span>, color: bool) -> str {
     out
 }
 
-/// What the board shows besides the pull requests.
-pub struct View { scope: str, board: Board, now: std.time.Timestamp }
+/// Everything on the screen. `--once` only uses the first three.
+pub struct View {
+    scope: str
+    board: Board
+    now: std.time.Timestamp
+    loading: bool = false
+    /// The index of the selected pull request and of the first visible one.
+    selected: u64 = 0
+    offset: u64 = 0
+    /// Turns the spinners.
+    frame: u64 = 0
+    /// The last successful load of the repositories that fail now.
+    stale: Map<str, std.time.Timestamp> = Map.new()
+    /// Replaces the line about the selected pull request.
+    message: str = ""
+}
 
 priv const MIN_WIDTH: u64 = 20
 
@@ -71,17 +94,76 @@ pub fn snapshot(view_of: View, columns: u64, color: bool) -> str needs { std.sys
     let lines: Vec<Vec<Span>> = [
         top_border(view_of, width)
         framed(layout.header(), width)
-        [span("├${std.text.repeat("─", width - 2)}┤", .Line)]
+        divider(width)
     ]
     if !board.errors.is_empty() { lines.push(message(error_text(board.errors), .Amber, width)) }
     if board.items.is_empty() {
         let text: str = if board.errors.is_empty() { "No open pull requests." } else { "No pull requests loaded." }
         lines.push(message(text, .Muted, width))
     }
-    for item in board.items { lines.push(framed(layout.row(item, view_of.now), width)) }
-    lines.push([span("╰${std.text.repeat("─", width - 2)}╯", .Line)])
+    for item in board.items { lines.push(framed(layout.row(item, view_of.now, 0, false), width)) }
+    lines.push(bottom_border(width))
     std.text.join([paint(line, color) for line in lines], "\n")
 }
+
+/// The pull requests that fit on a screen: without borders, header, selection, keys and errors.
+pub fn View.capacity(v: View, height: u64) -> u64 {
+    let other: u64 = if v.board.errors.is_empty() { 7 } else { 8 }
+    if height > other { height - other } else { 1 }
+}
+
+/// The live view as lines. A terminal that is too small shows their beginning.
+pub fn View.screen(v: View, columns: u64, height: u64) -> Vec<Vec<Span>> needs { std.sys.Clock } {
+    let board: view Board = v.board
+    let width: u64 = std.num.max(columns, MIN_WIDTH)
+    let layout = Layout.new(board.items, width, v.now)
+    let lines: Vec<Vec<Span>> = [top_border(v, width), framed(layout.header(), width), divider(width)]
+    if !board.errors.is_empty() { lines.push(message(error_text(board.errors), .Amber, width)) }
+    let rows: u64 = lines.len() + v.capacity(height)
+    if board.items.is_empty() {
+        let text: str = if v.loading { "Loading pull requests …" } else if board.errors.is_empty() { "No open pull requests." } else { "No pull requests loaded." }
+        lines.push(message(text, .Muted, width))
+    }
+    for index in v.offset..board.items.len() {
+        if lines.len() == rows { break }
+        let item: view Item = board.items[index]
+        let cells = layout.row(item, v.now, v.frame, v.stale.contains(item.repository))
+        if index != v.selected {
+            lines.push(framed(cells, width))
+            continue
+        }
+        let text: str = paint(fit(cells, width - 4), false)
+        lines.push([span("▌ $text ", .Selected), span("│", .Line)])
+    }
+    while lines.len() < rows { lines.push(framed([], width)) }
+    lines.push(divider(width))
+    lines.push(v.footer(width))
+    lines.push(framed(keys(), width))
+    lines.push(bottom_border(width))
+    lines.truncate(height)
+    lines
+}
+
+priv fn View.footer(v: View, width: u64) -> Vec<Span> needs { std.sys.Clock } {
+    if !v.message.is_empty() { return message(clean_text(v.message), .Amber, width) }
+    if v.board.items.is_empty() { return framed([], width) }
+    let item: view Item = v.board.items[v.selected]
+    let repository: str = clean_text(item.repository)
+    if v.stale.lookup(item.repository) is .Some(last) { return message("! stale · ${local_time(last, "%H:%M:%S")} · $repository", .Amber, width) }
+    let url: str = clean_text(item.url)
+    message("Selected: $repository #${item.number}${if url.is_empty() { "" } else { " · $url" }}", .Muted, width)
+}
+
+priv fn keys() -> Vec<Span> {
+    [
+        span("↑↓/jk", .Cyan), span(" select · ", .Muted), span("o", .Cyan), span(" open · ", .Muted)
+        span("r", .Cyan), span(" refresh · ", .Muted), span("q", .Cyan), span(" quit", .Muted)
+    ]
+}
+
+priv fn divider(width: u64) -> Vec<Span> { [span("├${std.text.repeat("─", width - 2)}┤", .Line)] }
+
+priv fn bottom_border(width: u64) -> Vec<Span> { [span("╰${std.text.repeat("─", width - 2)}╯", .Line)] }
 
 priv fn message(text: str, style: Style, width: u64) -> Vec<Span> {
     framed([span(pad(text, width - 4, .Left), style)], width)
@@ -98,7 +180,9 @@ priv fn framed(spans: Vec<Span>, width: u64) -> Vec<Span> {
 priv fn top_border(view_of: View, width: u64) -> Vec<Span> needs { std.sys.Clock } {
     let inside: u64 = width - 2
     let name: u64 = std.text.str_width("─ revdeck ")
-    let info: str = "${view_of.board.items.len()} open · updated ${local_time(view_of.board.fetched_at, "%H:%M:%S")}"
+    let info: str = "${view_of.board.items.len()} open"
+    if view_of.board.fetched_at is .Some(at) { info.push(" · updated ${local_time(at, "%H:%M:%S")}") }
+    if view_of.loading { info.push(" · ↻ loading …") }
     info = truncate(info, inside - name - 4)
     // One space before the info, " ─" after it and at least one "─" between both sides.
     let used: u64 = name + std.text.str_width(info) + 4
@@ -259,8 +343,8 @@ priv fn Layout.header(l: Layout) -> Vec<Span> {
     ], [])
 }
 
-priv fn Layout.row(l: Layout, item: Item, now: std.time.Timestamp) -> Vec<Span> {
-    let (icon, word, color) = status(item, 0)
+priv fn Layout.row(l: Layout, item: Item, now: std.time.Timestamp, frame: u64, stale: bool) -> Vec<Span> {
+    let (icon, word, color) = if stale { ("!", "stale", Style.Amber) } else { status(item, frame) }
     let marks: Vec<Span> = []
     if item.draft { marks.push(span("[draft] ", .Amber)) }
     if item.mergeable == .Some(false) { marks.push(span("[conflict] ", .Red)) }

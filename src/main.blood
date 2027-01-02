@@ -5,8 +5,13 @@ pub fn main() fails { std.sys.IoError } {
     provide {
         std.sys.Host,
         std.os.Libc,
+        std.os.ExitCleanup,
+        terminal.HostSys,
+        terminal.TermWakeSys,
+        terminal.TermWakeCtlSys,
         std.tasks.PoolTasks,
         http.DnsLookup,
+        Cache.Memory,
         tls.awslc.Sys,
         tls.awslc.Live,
         // check_instance allows http:// only for this computer. Forges may be in the local network.
@@ -16,22 +21,36 @@ pub fn main() fails { std.sys.IoError } {
         // thread has to ask for it before any other starts.
         let inherited = std.sys.Signals.open(STOP_SIGNALS.to_vec())?
         defer std.sys.Signals.close(move inherited)?
+        let open_view: std.sync.Channel<terminal.Waker> = std.sync.Channel.new(1)
+        let quit: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
         scope {
-            let watcher = fork { stop_on_signal() }
-            std.sys.Process.exit(run(std.os.args()))
+            let watcher = fork { stop_on_signal(open_view, quit) }
+            std.sys.Process.exit(run(std.os.args(), open_view, quit))
             watcher.cancel()
         }
+        open_view.release()
     }
 }
 
 priv const STOP_SIGNALS: [std.sys.Signal; 2] = [.Int, .Term]
 
-/// Ends the program with status 1, also while it waits for a server.
-priv fn stop_on_signal() needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+/// Ends the program, also while it waits for a server. The live view, which is there once it has sent its
+/// waker, is asked to `quit` instead, because it has to give the terminal back. A second signal does not wait for it.
+priv fn stop_on_signal(open_view: std.sync.Channel<terminal.Waker>, quit: std.sync.Atomic<bool>)
+    needs { std.sys.Process, std.sys.Signals, std.sys.Stdio, terminal.TermWakeSys }
+{
     try {
         let signals = std.sys.Signals.open(STOP_SIGNALS.to_vec())?
         defer std.sys.Signals.close(move signals)?
-        while std.sys.Signals.wait(signals, .None)?.is_none() {}
-        std.sys.Process.exit(1)
+        loop {
+            if std.sys.Signals.wait(signals, .None)?.is_none() { continue }
+            match open_view.try_recv() {
+                .Ok(waker) => {
+                    quit.store(true, .SeqCst)
+                    let _ = waker.wake()
+                }
+                .Err(_) => std.sys.Process.exit(1)
+            }
+        }
     } catch { e => std.sys.Stdio.eprintln("revdeck: cannot watch for signals: $e") }
 }

@@ -11,58 +11,57 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      version: ${{ steps.version.outputs.version }}
+    name: build ${{ matrix.os }} ${{ matrix.archs }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, archs: amd64, runner: ubuntu-24.04 }
+          - { os: linux, archs: arm64, runner: ubuntu-24.04-arm }
+          - { os: darwin, archs: arm64 amd64, runner: macos-15 } # Blood has no compiler for Intel Macs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Install GoReleaser
-        shell: bash
-        run: |
-          version=v2.20.6
-          archive="goreleaser_Linux_x86_64.tar.gz"
-          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/goreleaser/goreleaser/releases/download/$version/$archive"
-          echo "73322553fcadde34cb79b8f889d97f08065d9eb33d54aa99a14500fd3c3def02  $RUNNER_TEMP/$archive" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" goreleaser
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-
-      # A release pull request names a version that has no tag yet.
-      - name: Find the release version
-        id: version
-        shell: bash
-        run: |
-          version=$(jq -er '.["."]' .release-please-manifest.json)
-          if ! git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-            git tag "v$version"
-            echo "version=$version" >> "$GITHUB_OUTPUT"
-          fi
+      - uses: ./.github/actions/setup-blood
 
       - name: Build archives
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          OS: ${{ matrix.os }}
+          ARCHS: ${{ matrix.archs }}
         shell: bash
-        run: |
-          if [ -n "$VERSION" ]; then mode=--skip=publish; else mode=--snapshot; fi
-          goreleaser release --clean "$mode"
+        run: for arch in $ARCHS; do scripts/build-archive.sh "$OS" "$arch"; done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.os }}-${{ strategy.job-index }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  collect:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: dist
 
       - name: Check archives
         shell: bash
         run: |
-          (cd dist && sha256sum -c checksums.txt)
-          test "$(ls dist/*.tar.gz | wc -l)" -eq 4
-          for archive in dist/*.tar.gz; do
-            tar -tzf "$archive" THIRD_PARTY_NOTICES LICENSE revdeck
+          cd dist
+          test "$(ls ./*.tar.gz | wc -l)" -eq 4
+          for archive in *.tar.gz; do
+            tar -tzf "$archive" README.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES revdeck
           done
+          sha256sum *.tar.gz | tee checksums.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -74,7 +73,7 @@ jobs:
           retention-days: 90
 
   test:
-    needs: build
+    needs: collect
     name: test ${{ matrix.archive }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -104,18 +103,23 @@ jobs:
       - name: Test the released program
         env:
           ARCHIVE: ${{ matrix.archive }}
-          VERSION: ${{ needs.build.outputs.version }}
         shell: bash
         run: |
           mkdir "$RUNNER_TEMP/program"
           tar -xzf "$RUNNER_TEMP"/archives/revdeck_*_"$ARCHIVE".tar.gz -C "$RUNNER_TEMP/program"
           export REVDECK_BIN="$RUNNER_TEMP/program/revdeck"
-          version=$("$REVDECK_BIN" --version)
-          echo "$version"
-          test -z "$VERSION" || test "$version" = "revdeck $VERSION"
-          go test -count=1 ./e2e
+          test "$("$REVDECK_BIN" --version)" = "revdeck $(jq -er '.["."]' .release-please-manifest.json)"
+          go test -count=1 -skip '^TestRandom' ./e2e
 
-      # Linux runs these in CI's own checks.
-      - name: Test the packages
-        if: runner.os == 'macOS'
-        run: go test -race -count=1 ./internal/...
+      # The runner is newer than many computers that run the program.
+      - name: Test on an older Linux and on Alpine
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/program/e2e.test" ./e2e
+          run() {
+            docker run --rm -v "$RUNNER_TEMP/program:/program:ro" -e REVDECK_BIN=/program/revdeck "$1" \
+              sh -c "$2 cd /tmp && /program/e2e.test -test.short -test.skip '^TestRandom'"
+          }
+          run ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f ""
+          run alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e "apk add -q gcompat &&"
